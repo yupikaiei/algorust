@@ -1,0 +1,26 @@
+[package]
+name = "algorust"
+version = "0.1.0"
+edition = "2024"
+description = "Algorust — a live-coding language, audio engine and visual rig for algoraves"
+license = "MIT"
+
+[dependencies]
+cpal = { version = "0.15.3", optional = true }
+
+[features]
+default = ["audio"]
+audio = ["dep:cpal"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+
+[[bin]]
+name = "algorust"
+path = "src/main.rs"
+
+[lib]
+name = "algorust"
+path = "src/lib.rs"

@@ -1,0 +1,1699 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>algorust · live</title>
+<style>
+  :root{
+    --bg:#07060d; --ink:#e8e4ff; --dim:#8b86a8; --line:rgba(160,150,255,.16);
+    --hot:#7df9ff; --acid:#c6ff3d; --pink:#ff4fd8;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);
+    font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden}
+  #gl{position:fixed;inset:0;width:100%;height:100%;display:block;background:#000}
+  .glass{background:rgba(10,8,20,.72);backdrop-filter:blur(14px) saturate(140%);
+    -webkit-backdrop-filter:blur(14px) saturate(140%);border:1px solid var(--line);
+    border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.55)}
+  #panel{position:fixed;top:14px;left:14px;width:min(560px,calc(100vw - 28px));
+    max-height:calc(100vh - 28px);display:flex;flex-direction:column;gap:8px;
+    padding:12px;z-index:5;overflow-y:auto;overscroll-behavior:contain;
+    transition:transform .25s ease,opacity .25s ease}
+  #panel > *{flex-shrink:0}
+  #panel.hidden{transform:translateX(-112%);opacity:0;pointer-events:none}
+  .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .grow{flex:1}
+  h1{font:600 13px/1 inherit;letter-spacing:.16em;text-transform:uppercase;margin:0;
+    color:var(--hot);white-space:nowrap}
+  .meta{color:var(--dim);font-size:11px;white-space:nowrap}
+  .meta b{color:var(--ink);font-weight:500}
+  button{font:inherit;color:var(--ink);background:rgba(255,255,255,.06);border:1px solid var(--line);
+    border-radius:9px;padding:6px 10px;cursor:pointer;transition:.15s;white-space:nowrap}
+  button:hover{background:rgba(255,255,255,.13);border-color:rgba(200,190,255,.35)}
+  button.primary{background:linear-gradient(180deg,rgba(125,249,255,.22),rgba(125,249,255,.08));
+    border-color:rgba(125,249,255,.45);color:#d8feff;font-weight:600}
+  button.on{background:linear-gradient(180deg,rgba(198,255,61,.28),rgba(198,255,61,.08));
+    border-color:rgba(198,255,61,.5);color:#ecffc0}
+  button.rec.on{background:linear-gradient(180deg,rgba(255,79,216,.3),rgba(255,79,216,.1));
+    border-color:rgba(255,79,216,.55);color:#ffd6f6}
+  textarea{width:100%;height:min(42vh,340px);resize:vertical;padding:10px 12px;
+    background:rgba(4,3,10,.72);color:#e9e6ff;border:1px solid var(--line);border-radius:10px;
+    font:inherit;font-size:12.5px;line-height:1.55;tab-size:2;outline:none;white-space:pre;overflow:auto}
+  textarea:focus{border-color:rgba(125,249,255,.45);box-shadow:0 0 0 3px rgba(125,249,255,.08)}
+  #status{min-height:18px;max-height:132px;overflow:auto;font-size:11.5px;color:var(--dim);
+    white-space:pre-wrap;word-break:break-word}
+  #status.err{color:#ff9ec4}
+  #status.ok{color:#b7ffcf}
+  #tracks{display:flex;flex-direction:column;gap:4px}
+  .trk{display:grid;grid-template-columns:76px 1fr 46px;gap:8px;align-items:center;font-size:11px}
+  .trk .nm{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .trk .bar{height:6px;border-radius:4px;background:rgba(255,255,255,.07);overflow:hidden}
+  .trk .bar i{display:block;height:100%;width:100%;transform-origin:left;transform:scaleX(0);
+    background:linear-gradient(90deg,var(--hot),var(--pink));transition:transform .05s linear}
+  .trk .gn{color:#5f5b7a;text-align:right;font-size:10px}
+  #agentbar{display:flex;gap:8px}
+  #scenebar{display:flex;gap:6px;align-items:center;margin-top:8px}
+  #scenebar input,#scenebar select{padding:6px 8px;border-radius:8px;border:1px solid var(--line);
+    background:rgba(4,3,10,.72);color:var(--ink);font:inherit;font-size:12px;outline:none}
+  #scene-name{width:130px}
+  #scenebar button{padding:6px 9px;font-size:11px}
+  #prompt{flex:1;min-width:0;padding:8px 10px;border-radius:9px;border:1px solid var(--line);
+    background:rgba(4,3,10,.72);color:var(--ink);font:inherit;outline:none}
+  #prompt:focus{border-color:rgba(255,79,216,.45)}
+  #log{position:fixed;right:14px;bottom:14px;width:min(420px,calc(100vw - 28px));padding:10px 12px;
+    font-size:11px;color:#a9a4c8;display:none;z-index:4;max-height:30vh;overflow:auto}
+  #log.show{display:block}
+  #log div{padding:1px 0;border-bottom:1px dotted rgba(255,255,255,.05)}
+  #toast{position:fixed;left:50%;top:16px;transform:translateX(-50%);padding:8px 14px;
+    border-radius:10px;background:rgba(10,8,20,.85);border:1px solid var(--line);font-size:12px;
+    opacity:0;transition:.25s;pointer-events:none;z-index:9}
+  #toast.show{opacity:1}
+  details{margin-top:2px}
+  summary{cursor:pointer;color:var(--dim);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+  details pre{white-space:pre-wrap;color:#b9b3d6;font-size:11px;line-height:1.6;margin:8px 0 0}
+  .hint{color:#57536f;font-size:10.5px}
+  .hint.ok{color:#b7ffcf}
+  .hint.err{color:#ff9ec4}
+  #agent-state{margin-top:-4px}
+  #settings{position:fixed;inset:0;background:rgba(3,2,8,.66);z-index:20;
+    display:flex;align-items:center;justify-content:center;padding:16px;
+    backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+  #settings[hidden]{display:none}
+  #shaderbot{position:fixed;inset:0;background:rgba(3,2,8,.66);z-index:22;
+    display:flex;align-items:center;justify-content:center;padding:16px;
+    backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+  #shaderbot[hidden]{display:none}
+  #shaderbot .sheet{width:min(680px,100%);max-height:calc(100vh - 32px);overflow-y:auto}
+  #sb-prompt,#sb-code{width:100%;background:rgba(255,255,255,.04);border:1px solid var(--line);
+    border-radius:8px;color:#fff;font:500 12px/1.5 ui-monospace,SFMono-Regular,monospace;padding:9px 10px;outline:none}
+  #sb-code{min-height:150px;white-space:pre;overflow:auto}
+  #ref{position:fixed;top:14px;right:14px;bottom:14px;width:min(400px,calc(100vw - 600px));z-index:9;
+    display:flex;flex-direction:column;border-radius:12px;border:1px solid rgba(125,249,255,.22);
+    background:rgba(6,7,16,.86);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+    box-shadow:0 24px 60px rgba(0,0,0,.55);overflow:hidden;transition:transform .22s ease,opacity .22s ease}
+  #ref[hidden]{display:none}
+  .ref-head{display:flex;gap:6px;padding:10px;border-bottom:1px solid var(--line);align-items:center}
+  #ref-q{flex:1;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:7px;
+    color:#fff;font:500 12px/1 inherit;padding:8px 9px;outline:none}
+  #ref-q:focus{border-color:rgba(125,249,255,.45)}
+  .ref-body{flex:1;overflow-y:auto;padding:4px 0 10px;overscroll-behavior:contain}
+  .ref-sec{padding:10px 12px 2px}
+  .ref-sec h4{font:600 9.5px/1 inherit;letter-spacing:.16em;text-transform:uppercase;color:#7df9ff;margin:0 0 2px}
+  .ref-sec p{margin:0 0 6px;font-size:10.5px;color:#8d86ab}
+  .ref-row{display:flex;gap:8px;align-items:baseline;padding:4px 6px;border-radius:6px;cursor:pointer}
+  .ref-row:hover{background:rgba(125,249,255,.07)}
+  .ref-row .k{flex:0 0 84px;font:600 11.5px/1.3 ui-monospace,SFMono-Regular,monospace;color:#ffd6f4;
+    overflow:hidden;text-overflow:ellipsis}
+  .ref-row .t{font-size:11px;line-height:1.35;color:#b6b1d2}
+  .ref-row.flash{background:rgba(125,249,163,.18)}
+  .ref-foot{padding:7px 12px;border-top:1px solid var(--line)}
+  .ref-empty{padding:18px 14px;color:#8d86ab;font-size:11.5px}
+  /* On a narrow window the reference docks to the bottom, so the editor above
+     it stays visible and you can still read while you type. */
+  @media (max-width:900px){#ref{left:10px;right:10px;width:auto;top:auto;bottom:10px;height:46vh}}
+  .crowdline{display:flex;align-items:center;gap:8px;font:500 10px/1.2 inherit;color:var(--dim);
+    letter-spacing:.1em;text-transform:uppercase;flex-wrap:wrap}
+  .crowdline b{color:#fff;font-weight:600;font-variant-numeric:tabular-nums}
+  .mini{border:1px solid var(--line);background:transparent;color:var(--dim);border-radius:5px;
+    padding:2px 6px;font:600 9px/1.4 inherit;letter-spacing:.1em;cursor:pointer}
+  .mini:hover{color:#fff;border-color:rgba(255,79,216,.5)}
+  #m-strobe{color:#ffb86b;border:1px solid rgba(255,184,107,.35);border-radius:5px;padding:2px 6px}
+  .critic{display:flex;gap:8px;align-items:flex-start;font-size:11.5px;line-height:1.4;
+    padding:7px 9px;border-radius:8px;border:1px solid rgba(255,79,216,.35);
+    background:rgba(40,8,34,.55);color:#ffd9f6}
+  .critic[hidden]{display:none}
+  #learnpane{display:flex;flex-direction:column;gap:6px;padding:9px 10px;border-radius:10px;
+    border:1px solid rgba(125,249,255,.18);background:rgba(8,10,22,.72);
+    transition:border-color .3s ease,background .3s ease}
+  /* While the tutorial is on, the lesson keeps the space: the editor shrinks. */
+  #panel.tutorial #code{height:24vh}
+  #learnpane[hidden]{display:none}
+  #learnpane.pass{border-color:rgba(125,249,163,.55);background:rgba(10,26,18,.72)}
+  .learn-count{font:600 10px/1 inherit;letter-spacing:.14em;color:var(--dim)}
+  .learn-dots{display:flex;gap:3px;flex-wrap:wrap}
+  .learn-dot{width:16px;height:16px;border-radius:4px;border:1px solid var(--line);background:transparent;
+    color:var(--dim);font:600 9px/1 inherit;cursor:pointer;padding:0}
+  .learn-dot.done{border-color:rgba(125,249,163,.6);color:#7df9a3}
+  .learn-dot.now{border-color:rgba(255,79,216,.7);color:#fff;box-shadow:0 0 0 2px rgba(255,79,216,.15)}
+  .learn-title{font:600 12px/1.2 inherit;letter-spacing:.02em}
+  .learn-idea,.learn-task{margin:0;font-size:11.5px;line-height:1.4;color:#b6b1d2}
+  .learn-idea{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .learn-task{color:#e7e4f6}
+  .learn-checks{display:flex;flex-direction:column;gap:2px}
+  .chk{display:flex;gap:6px;font-size:11.5px;line-height:1.35;align-items:flex-start}
+  .chk .tick{flex:0 0 11px;text-align:center;opacity:.9}
+  .chk.ok{color:#8ef0b0}
+  .chk.no{color:#ded9f2}
+  .chk .det{color:#8f89ab}
+  .assist{display:flex;gap:6px;align-items:center;min-height:20px;flex-wrap:wrap}
+  .assist-lbl{font:600 9.5px/1 inherit;letter-spacing:.12em;color:var(--dim);text-transform:uppercase}
+  .chips{display:flex;gap:4px;flex-wrap:wrap}
+  .chip{border:1px solid var(--line);background:rgba(255,255,255,.03);color:#cfc9e8;
+    border-radius:6px;padding:2px 7px;font:600 10.5px/1.4 inherit;cursor:pointer}
+  .chip:hover{border-color:rgba(125,249,255,.55);color:#fff;background:rgba(125,249,255,.08)}
+  .ac{position:fixed;z-index:40;background:#0b0a16;border:1px solid rgba(125,249,255,.35);
+    border-radius:8px;padding:4px;box-shadow:0 14px 34px rgba(0,0,0,.65);min-width:160px;max-height:210px;overflow:auto}
+  .ac[hidden]{display:none}
+  .ac div{padding:3px 8px;border-radius:5px;font:12px/1.45 ui-monospace,SFMono-Regular,monospace;
+    color:#d8d4ee;cursor:pointer;display:flex;justify-content:space-between;gap:12px}
+  .ac div.sel{background:rgba(255,79,216,.24);color:#fff}
+  .ac div .k{color:var(--dim);font-size:9.5px}
+  .marks{position:fixed;pointer-events:none;z-index:6}
+  .marks i{position:absolute;left:0;width:3px;height:14px;border-radius:2px;background:#ff6b6b;opacity:.8}
+  .learn-status{font-size:11.5px;padding:5px 8px;border-radius:7px;background:rgba(255,255,255,.03);
+    border:1px solid var(--line)}
+  .learn-status.ok{color:#7df9a3;border-color:rgba(125,249,163,.4);background:rgba(10,40,20,.5)}
+  .learn-status.bad{color:#ff9b9b;border-color:rgba(255,123,123,.35);background:rgba(40,10,14,.45)}
+  .sheet{width:min(540px,100%);padding:16px;display:flex;flex-direction:column;gap:10px;
+    max-height:calc(100vh - 32px);overflow:auto}
+  .sheet h2{margin:0;font:600 12px/1 inherit;letter-spacing:.16em;text-transform:uppercase;
+    color:var(--hot)}
+  .sheet label{font-size:10.5px;color:var(--dim);letter-spacing:.08em;text-transform:uppercase}
+  .sheet input{width:100%;padding:9px 10px;border-radius:9px;border:1px solid var(--line);
+    background:rgba(4,3,10,.8);color:var(--ink);font:inherit;outline:none}
+  .sheet input:focus{border-color:rgba(125,249,255,.45);box-shadow:0 0 0 3px rgba(125,249,255,.08)}
+  .sheet code{color:#b9b3d6}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  @media (max-width:560px){.two{grid-template-columns:1fr}}
+  @media (max-width:720px){
+    #panel{width:calc(100vw - 20px);left:10px;top:10px;padding:10px}
+    textarea{height:34vh}
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="panel" class="glass">
+  <div class="row">
+    <h1>algorust</h1>
+    <div class="meta grow"><b id="m-bpm">--</b> bpm · bar <b id="m-bar">0</b> · <b id="m-fps">0</b> fps · <span id="m-dev">--</span></div>
+    <button id="btn-settings" title="agent settings — API key, model">⚙</button>
+    <button id="btn-hide" title="hide (⌫)">▾</button>
+  </div>
+
+  <div class="crowdline">
+    <span class="cl" title="audience tap energy, 0..1">crowd <b id="m-crowd">0.00</b> · <b id="m-people">0</b> phones</span>
+    <span class="cl" id="m-strobe" hidden>strobe limit</span>
+    <span class="grow"></span>
+    <button id="btn-critic" class="mini" title="what the critic thinks">CRITIC</button>
+    <button id="btn-fill" class="mini" title="let it add a fill to this section">FILL</button>
+  </div>
+  <div id="critic" class="critic" hidden>
+    <span id="critic-text"></span>
+    <button id="critic-close" class="mini">✕</button>
+  </div>
+
+  <section id="learnpane" hidden>
+    <div class="row">
+      <b id="learn-count" class="learn-count">0/10</b>
+      <div id="learn-dots" class="grow learn-dots"></div>
+      <button id="learn-reset" title="clear all progress">reset</button>
+      <button id="learn-close" title="leave the tutorial">✕</button>
+    </div>
+    <div id="learn-title" class="learn-title"></div>
+    <p id="learn-idea" class="learn-idea"></p>
+    <p id="learn-task" class="learn-task"></p>
+    <div id="learn-checks" class="learn-checks"></div>
+    <div id="learn-status" class="learn-status live">…</div>
+    <div class="row">
+      <button id="learn-prev" title="previous lesson">←</button>
+      <button id="learn-next" class="primary" title="next lesson">NEXT →</button>
+      <button id="learn-hint">HINT</button>
+      <button id="learn-starter">STARTER</button>
+
+    </div>
+  </section>
+
+  <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+  <div id="assist" class="assist">
+    <span class="assist-lbl" id="assist-lbl">keys</span>
+    <div id="assist-chips" class="chips"></div>
+  </div>
+  <div id="ac" class="ac" hidden></div>
+  <div id="marks" class="marks"></div>
+
+  <div class="row">
+    <button class="primary" id="btn-run">RUN ⌘↵</button>
+    <button id="btn-auto" title="let the agent direct the set">AGENT</button>
+    <button id="btn-shader" title="have the agent write a shader for you">SHADER</button>
+    <button id="btn-ref" title="the Pulse reference (F1)">REF</button>
+    <button id="btn-learn" title="guided lessons">LEARN</button>
+    <button id="btn-cue" title="apply this code on the next bar line">CUE</button>
+    <button id="btn-hush" title="stop all voices">HUSH</button>
+    <button id="btn-mute">MUTE</button>
+    <button class="rec" id="btn-rec">REC</button>
+    <button id="btn-full">FULL</button>
+    <label class="hint" style="display:flex;gap:5px;align-items:center;margin-left:auto">
+      <input type="checkbox" id="chk-live"> live
+    </label>
+  </div>
+
+  <div id="scenebar">
+    <input id="scene-name" placeholder="scene name">
+    <button id="btn-scene-save">SAVE</button>
+    <select id="scene-list"></select>
+    <button id="btn-scene-load">LOAD</button>
+    <span class="hint" id="cue-hint"></span>
+  </div>
+
+  <div id="agentbar">
+    <input id="prompt" placeholder="ask the agent: “dark acid techno, 140 bpm, rolling bass”">
+    <button id="btn-ask">ASK</button>
+  </div>
+  <div id="agent-state" class="hint"></div>
+
+  <div id="status">connecting…</div>
+  <div id="tracks"></div>
+
+  <details>
+    <summary>pulse cheat sheet</summary>
+    <pre id="cheatsheet"></pre>
+  </details>
+</div>
+
+<div id="log" class="glass"></div>
+<div id="toast"></div>
+
+<div id="shaderbot" hidden>
+  <div class="sheet glass">
+    <div class="row">
+      <h2>Write me a shader</h2>
+      <span class="grow"></span>
+      <button id="sb-close" class="mini">✕</button>
+    </div>
+    <p class="hint">Describe it. It gets the kick and the bass as uniforms, so it reacts to the music by construction.</p>
+    <textarea id="sb-prompt" rows="2" spellcheck="false" placeholder="rings that pulse with the kick, cold blue"></textarea>
+    <div class="chips" id="sb-examples">
+      <button class="chip">rings that pulse with the kick</button>
+      <button class="chip">starfield that warps on the bass</button>
+      <button class="chip">molten voronoi cells that shatter on hits</button>
+      <button class="chip">retro sun and grid floor</button>
+    </div>
+    <div class="row">
+      <button id="sb-write" class="primary">WRITE IT</button>
+      <button id="sb-use">USE IN THIS PATCH</button>
+      <button id="sb-save">SAVE EDITS</button>
+    </div>
+    <div id="sb-status" class="hint"></div>
+    <textarea id="sb-code" rows="9" spellcheck="false" placeholder="the shader lands here; you can edit it"></textarea>
+  </div>
+</div>
+
+<aside id="ref" hidden>
+  <div class="ref-head">
+    <input id="ref-q" type="text" placeholder="search: cutoff, euclid, crowd…" spellcheck="false" autocomplete="off">
+    <button id="ref-close" class="mini" title="close (F1)">✕</button>
+  </div>
+  <div id="ref-body" class="ref-body"></div>
+  <div class="ref-foot"><span class="hint">click a row to drop it at the caret — the editor stays live</span></div>
+</aside>
+
+<div id="settings" hidden>
+  <div class="sheet glass">
+    <div class="row">
+      <h2>Agent settings</h2>
+      <span class="grow"></span>
+      <button id="set-close" title="close">✕</button>
+    </div>
+    <p class="hint">Saved to <code id="set-path">~/.config/algorust/settings.json</code> with mode 0600. The key never leaves this machine except in requests to the API endpoint you set here.</p>
+    <label for="set-key">API key</label>
+    <input id="set-key" type="password" placeholder="sk-…" autocomplete="off" spellcheck="false">
+    <div id="set-hint" class="hint"></div>
+    <div class="two">
+      <div>
+        <label for="set-base">API base</label>
+        <input id="set-base" placeholder="https://api.deepseek.com/v1">
+      </div>
+      <div>
+        <label for="set-model">Model</label>
+        <input id="set-model" placeholder="deepseek-chat">
+      </div>
+    </div>
+    <div class="row">
+      <button class="primary" id="set-save">SAVE</button>
+      <button id="set-test">TEST KEY</button>
+      <button id="set-clear">CLEAR KEY</button>
+      <button id="set-cancel">CLOSE</button>
+    </div>
+    <div id="set-status" class="hint"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const canvas = $("#gl");
+const gl = canvas.getContext("webgl", {antialias:false, preserveDrawingBuffer:true, powerPreference:"high-performance"});
+const state = { tracks: [], errors: [], auto:false, muted:false, connected:false };
+let liveTimer = null;
+
+/* ---------------------------------------------------------------- shader */
+const VS = `attribute vec2 a; void main(){ gl_Position = vec4(a,0.0,1.0); }`;
+
+const FS = `
+precision highp float;
+uniform vec2 u_res;
+uniform float u_time, u_mode;
+uniform float u_hue, u_sat, u_bright, u_speed, u_zoom, u_warp, u_glow, u_grain, u_flash, u_spin, u_size;
+uniform float u_a[6];
+uniform vec3 u_p0, u_p1, u_p2;
+
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453123); }
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  f = f*f*(3.0-2.0*f);
+  float a = hash(i), b = hash(i+vec2(1.0,0.0)), c = hash(i+vec2(0.0,1.0)), d = hash(i+vec2(1.0,1.0));
+  return mix(mix(a,b,f.x), mix(c,d,f.x), f.y);
+}
+float fbm(vec2 p){
+  float s = 0.0, a = 0.5;
+  for(int i=0;i<4;i++){ s += a*vnoise(p); p *= 2.03; a *= 0.5; }
+  return s;
+}
+vec3 pal(float t){
+  t = fract(t);
+  vec3 c = mix(u_p0, u_p1, smoothstep(0.0,0.5,t));
+  return mix(c, u_p2, smoothstep(0.5,1.0,t));
+}
+
+void main(){
+  vec2 uv = (gl_FragCoord.xy - 0.5*u_res) / min(u_res.x, u_res.y);
+  float t = u_time * 0.4 * max(u_speed, 0.03);
+  float e = clamp(u_a[0] + u_a[1]*0.8 + u_a[5]*0.6, 0.0, 1.6);
+  float hit = clamp(u_a[0]*1.4 + u_a[1]*0.9, 0.0, 1.0);
+
+  vec2 p = uv * max(u_zoom, 0.05);
+  float ca = cos(t * u_spin * 0.25), sa = sin(t * u_spin * 0.25);
+  p = mat2(ca, -sa, sa, ca) * p;
+
+  float v = 0.0;      // luminance
+  float band = 0.0;   // colour offset
+  float glow = 0.0;
+
+  if (u_mode < 0.5) {
+    /* tunnel */
+    float r = length(p) + 1e-4;
+    float a = atan(p.y, p.x);
+    float depth = 1.2 / r;
+    float ang = a + u_warp * 1.6 * sin(depth * 0.5 + t) + t * 0.6;
+    float lines = sin(ang * (6.0 + 8.0*u_size) + depth * 3.0);
+    v = smoothstep(0.55, 1.0, abs(lines)) * (0.9 / (1.0 + r * 1.8));
+    band = depth * 0.06 + a * 0.05;
+    glow = smoothstep(1.6, 0.0, r) * (0.25 + hit * 0.5);
+    v += glow * u_glow;
+  } else if (u_mode < 1.5) {
+    /* bars */
+    float x = uv.x * (6.0 + 10.0 * u_size);
+    float cell = floor(x);
+    float frac = fract(x);
+    float h = 0.12 + 0.55 * hash(vec2(cell, 3.0)) + u_a[1] * 0.5
+            + 0.22 * sin(t * 2.0 + cell * 0.7) + u_a[0] * 0.25 * hash(vec2(cell, t));
+    float d = abs(uv.y);
+    float edge = smoothstep(0.012, 0.0, abs(frac - 0.5) - 0.34);
+    v = smoothstep(h, h - 0.02, d) * edge;
+    v *= 0.75 + 0.5 * u_a[0];
+    band = cell * 0.03 + d * 0.2;
+    glow = smoothstep(h, h + 0.25, d) * 0.25 * u_glow;
+  } else if (u_mode < 2.5) {
+    /* perspective grid */
+    vec2 q = p;
+    q.y += 0.55;
+    float z = 1.0 / max(abs(q.y) + 0.05, 0.05);
+    float gx = abs(fract(q.x * z * 0.7 + 0.5) - 0.5);
+    float gz = abs(fract(z * 1.3 - t * 1.4) - 0.5);
+    float line = smoothstep(0.06, 0.0, min(gx * 0.5, gz)) ;
+    float wave = 0.5 + 0.5 * sin(q.x * 4.0 + t * 3.0 + u_a[1] * 6.0);
+    v = line * (0.45 + wave * 0.6) * smoothstep(0.0, 0.5, z * 0.08);
+    band = z * 0.04;
+    glow = u_glow * 0.2;
+  } else if (u_mode < 3.5) {
+    /* rings */
+    float r = length(p);
+    float ripple = r * (5.0 + 9.0 * u_size) - t * 3.0 - hit * 2.0;
+    float rings = smoothstep(0.72, 1.0, abs(sin(ripple * 1.5708)));
+    v = rings * (0.9 / (1.0 + r * 1.2));
+    v += smoothstep(0.35, 0.0, r) * (0.15 + hit * 0.6);
+    band = r * 0.25 + t * 0.03;
+    glow = smoothstep(1.4, 0.2, r) * u_glow * 0.5;
+  } else if (u_mode < 4.5) {
+    /* plasma */
+    vec2 q = p * (1.6 + u_warp * 2.0);
+    float f = sin(q.x * 2.0 + t) + sin(q.y * 2.3 - t * 1.3)
+            + sin((q.x + q.y) * 1.7 + t * 0.7) + sin(length(q) * 3.0 - t * 2.0);
+    v = 0.5 + 0.5 * sin(f * 1.5 + u_a[1] * 3.0);
+    v = pow(v, 1.6);
+    band = f * 0.05;
+    glow = v * 0.4 * u_glow;
+  } else if (u_mode < 5.5) {
+    /* warp starfield */
+    vec2 q = p;
+    float r = length(q) + 1e-4;
+    float a = atan(q.y, q.x) / 6.28318 + 0.5;
+    float depth = fract(1.0 / r * 0.6 - t * 0.35);
+    float star = smoothstep(0.35, 0.0, r) * pow(1.0 - depth, 6.0);
+    float streak = smoothstep(0.02, 0.0, abs(fract(a * 60.0 + u_warp * sin(t + r * 5.0)) - 0.5) - 0.47);
+    v = star * (0.5 + streak * 1.5) + star * hit;
+    band = a * 0.4 + depth * 0.2;
+    glow = star * u_glow;
+  } else if (u_mode < 6.5) {
+    /* bulbs / cells */
+    vec2 q = p * (2.0 + 4.0 * u_size);
+    vec2 cell = floor(q);
+    vec2 f = fract(q) - 0.5;
+    float d = 1e9;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        vec2 c = cell + vec2(float(x), float(y));
+        vec2 o = vec2(hash(c), hash(c + 11.0)) - 0.5;
+        o *= 0.55 + 0.25 * sin(t * 1.5 + hash(c) * 6.28);
+        d = min(d, length(f - vec2(float(x), float(y)) - o));
+      }
+    }
+    v = smoothstep(0.42, 0.0, d) * 0.55;
+    v += smoothstep(0.55, 0.05, d) * (0.2 + u_a[5] * 0.8);
+    band = d * 0.3;
+    glow = smoothstep(0.7, 0.0, d) * u_glow * 0.6;
+  } else if (u_mode < 7.5) {
+    /* fractal: a julia set you fly through */
+    vec2 q = p * (2.7 - u_zoom * 0.25) + vec2(0.0, -0.03);
+    vec2 c = vec2(-0.80 + 0.12 * sin(t * 0.29), 0.156 + 0.10 * cos(t * 0.21));
+    c += hit * 0.05 * vec2(cos(t * 0.8), sin(t * 0.8));
+    float bail = dot(q, q);
+    float it = 0.0;
+    for (int i = 0; i < 72; i++) {
+      if (bail > 64.0) break;
+      q = vec2(q.x * q.x - q.y * q.y, 2.0 * q.x * q.y) + c;
+      bail = dot(q, q);
+      it += 1.0;
+    }
+    float inside = step(bail, 64.0);                 // never escaped: the body
+    float sm = it - log2(log2(max(bail, 1.0001)) + 1.0) + 4.0;   // smooth count
+    float bands = 0.5 + 0.5 * sin(sm * 0.45 + t * 0.7);
+    v = pow(bands, 2.0) * (1.0 - inside) * (0.85 + hit * 0.4);
+    band = fract(sm * 0.08) * 0.6;
+    glow = (1.0 - inside) * smoothstep(0.25, 0.0, bands) * u_glow * 0.5;
+  } else if (u_mode < 8.5) {
+    /* voronoi: the cracks between cells */
+    vec2 q = p * (3.0 + 6.0 * u_size) + vec2(t * 0.28, t * 0.19);
+    vec2 cell = floor(q);
+    vec2 f = fract(q);
+    float d1 = 1e9, d2 = 1e9;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        vec2 g = vec2(float(x), float(y));
+        vec2 o = vec2(hash(cell + g), hash(cell + g + 7.1));
+        o = 0.5 + 0.42 * sin(t * 1.3 + 6.2831 * o + u_a[0] * 3.0);
+        float d = length(g + o - f);
+        if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+      }
+    }
+    float edge = smoothstep(0.015, 0.11, d2 - d1);
+    v = (1.0 - edge) * 0.85 + smoothstep(0.30, 0.0, d1) * 0.55;
+    band = d1 * 0.5 + u_hue + cell.x * 0.01;
+    glow = pow(1.0 - edge, 2.0) * u_glow * 0.9;
+  } else if (u_mode < 9.5) {
+    /* march: two metaballs, lit, with a rim */
+    vec3 ro = vec3(0.0, 0.0, -2.4);
+    vec3 rd = normalize(vec3(p, 1.45));
+    vec3 s0 = vec3(0.55 * sin(t * 0.9), 0.34 * cos(t * 0.7), 0.0) * (1.0 + u_a[1] * 0.3);
+    vec3 s1 = vec3(0.58 * cos(t * 0.6 + 1.7), 0.36 * sin(t * 1.1), 0.18);
+    float rad = 0.40 + u_a[0] * 0.12 + 0.05 * u_size;
+    float k = 0.22 + u_warp * 0.3;           // the blend: bigger = gooier
+    float dist = 0.0;
+    for (int i = 0; i < 44; i++) {
+      vec3 pos = ro + rd * dist;
+      float a = length(pos - s0) - rad;
+      float b = length(pos - s1) - rad;
+      float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+      float d = mix(b, a, h) - k * h * (1.0 - h);      // smooth union
+      if (d < 0.002 || dist > 6.0) break;
+      dist += max(d * 0.85, 0.012);
+    }
+    if (dist < 6.0) {
+      vec3 pos = ro + rd * dist;
+      float e = 0.012;
+      float d0 = min(length(pos - s0), length(pos - s1)) - rad;
+      vec3 n = normalize(vec3(
+        min(length(pos + vec3(e,0,0) - s0), length(pos + vec3(e,0,0) - s1)) - rad - d0,
+        min(length(pos + vec3(0,e,0) - s0), length(pos + vec3(0,e,0) - s1)) - rad - d0,
+        min(length(pos + vec3(0,0,e) - s0), length(pos + vec3(0,0,e) - s1)) - rad - d0));
+      float lam = clamp(dot(n, normalize(vec3(0.45, 0.75, -0.55))), 0.0, 1.0);
+      float rim = pow(1.0 - clamp(dot(n, -rd), 0.0, 1.0), 3.0);
+      float spec = pow(clamp(dot(reflect(-normalize(vec3(0.45,0.75,-0.55)), n), -rd), 0.0, 1.0), 22.0);
+      v = 0.16 + lam * 0.75 + rim * (0.7 + hit * 0.9) + spec * 0.8;
+      band = 0.2 + pos.z * 0.25 + u_warp * 0.15;
+      glow = (rim * 1.4 + spec * 0.6) * u_glow;
+    }
+  } else if (u_mode < 10.5) {
+    /* kaleidoscope */
+    float a = atan(p.y, p.x) + t * 0.18 * u_spin;
+    float nc = 5.0 + floor(u_size * 6.0);
+    float wedge = 6.28318 / nc;
+    a = mod(a, wedge);
+    a = abs(a - wedge * 0.5);
+    float r = length(p);
+    vec2 k = vec2(cos(a), sin(a)) * r * (2.2 + u_zoom);
+    float f = fbm(k * 1.6 + vec2(t * 0.28, t * 0.16));
+    float rings = 0.5 + 0.5 * sin(f * 13.0 - t * 2.2 + u_a[1] * 5.0);
+    v = pow(rings, 2.0) * (0.55 + 0.7 * f);
+    band = f * 0.5 + r * 0.2 + u_hue;
+    glow = smoothstep(1.1, 0.0, r) * u_glow * 0.5 * (0.4 + f);
+  } else if (u_mode < 11.5) {
+    /* terrain: a wireframe horizon */
+    /* terrain: a horizon, a sun, and a grid floor running to it */
+    vec2 q = p;
+    q.y += 0.30;
+    if (q.y > 0.0) {
+      float d = length(vec2(q.x * 1.05, (q.y - 0.15) * 1.35));
+      float sun = smoothstep(0.27, 0.20, d);
+      float sky = smoothstep(0.85, 0.0, q.y);
+      v = 0.04 + 0.12 * sky + sun * 0.95;
+      band = 0.6 + q.y * 0.6 + sun * 0.2;
+      glow = (sun * 1.1 + sky * 0.15) * u_glow;
+    } else {
+      float z = 1.0 / max(-q.y, 0.004);
+      float fx = q.x * z * 0.6;
+      float gx = abs(fract(fx + 0.5) - 0.5);
+      float gz = abs(fract(z * 0.9 - t * 1.1) - 0.5);
+      float line = smoothstep(0.085, 0.0, min(gx, gz));
+      float fade = smoothstep(0.0, 0.35, z * 0.05);
+      v = line * (0.45 + 1.0 * fade);
+      band = 0.12 + fade * 0.6 + line * 0.2;
+      glow = line * u_glow * 0.45 * fade;
+    }
+    // the horizon itself always glows
+    v += smoothstep(0.10, 0.0, abs(q.y)) * (0.22 + hit * 0.3);
+  } else if (u_mode < 12.5) {
+    /* glitch: a broken monitor */
+    float scan = 0.5 + 0.5 * sin(gl_FragCoord.y * 1.7 + t * 3.0);
+    float blk = floor(t * 7.0);
+    vec2 g = uv;
+    g.x += (hash(vec2(blk, floor(uv.y * 26.0))) - 0.5) * (0.015 + hit * 0.14);
+    float f = fbm(g * 4.0 + vec2(t * 0.35, t * 0.11));
+    float tear = step(0.93, hash(vec2(blk, 3.7))) * smoothstep(0.02, 0.0, abs(uv.y - 0.5 + 0.3 * sin(t)));
+    v = (0.30 + 0.70 * f) * (0.72 + 0.36 * scan) + tear * 0.8;
+    band = (g.x - uv.x) * 4.0 + f * 0.25 + u_hue;
+    glow = hit * 0.9 + tear * 0.5;
+  } else {
+    v = 0.0;
+  }
+
+  vec3 col = pal(u_hue + band * 2.0 + v * 0.22) * v * (0.6 + u_bright);
+  col += pal(u_hue + 0.35) * glow * 0.45;
+  float lum = dot(col, vec3(0.299, 0.587, 0.114));
+  col = mix(vec3(lum), col, clamp(u_sat, 0.0, 1.0));
+  col += u_flash * vec3(0.55, 0.65, 0.9) * 0.6;
+  float vig = 1.0 - 0.55 * dot(uv, uv);
+  col *= vig;
+  float g = hash(gl_FragCoord.xy + fract(u_time) * 137.0) - 0.5;
+  col += g * u_grain * 0.12;
+  col = max(col, vec3(0.0));
+  gl_FragColor = vec4(pow(col, vec3(0.92)), 1.0);
+}
+`;
+
+function compile(type, src){
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(s);
+    console.error(log, src);
+    throw new Error(log);
+  }
+  return s;
+}
+
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+
+const UNIFORMS = ["u_res","u_time","u_mode","u_hue","u_sat","u_bright","u_speed","u_zoom","u_warp",
+  "u_glow","u_grain","u_flash","u_spin","u_size","u_p0","u_p1","u_p2"];
+
+// One shader at a time: the built-in branch machine, or the agent's.
+function makeProgram(frag){
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, frag));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const U = {};
+  UNIFORMS.forEach(n => U[n] = gl.getUniformLocation(p, n));
+  U.u_a = gl.getUniformLocation(p, "u_a[0]");
+  return { p, U, loc: gl.getAttribLocation(p, "a") };
+}
+
+const builtin = makeProgram(FS);
+let customProgram = null, customFetched = "", activeId = 0, lastBound = -1;
+builtin.id = ++activeId;
+
+function bindProgram(pr){
+  gl.useProgram(pr.p);
+  if (pr.id !== lastBound){
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.enableVertexAttribArray(pr.loc);
+    gl.vertexAttribPointer(pr.loc, 2, gl.FLOAT, false, 0, 0);
+    lastBound = pr.id;
+  }
+}
+
+// The agent writes a body; the server wraps it. Compile failures are reported
+// back so the next request can be a fix rather than a fresh guess.
+async function loadCustom(force){
+  try {
+    const r = await fetch("/api/shader").then(x => x.json());
+    if (!r || typeof r.full !== "string" || !r.full.trim()) return false;
+    if (!force && r.full === customFetched && customProgram) return true;
+    const pr = makeProgram(r.full);
+    pr.id = ++activeId;
+    customProgram = pr;
+    customFetched = r.full;
+    if (r.error) postJSON("/shader/report", { error: "" });
+    setStatus("custom shader compiled (" + (r.origin || "agent") + ")", "ok");
+    return true;
+  } catch (e) {
+    customProgram = null;
+    const msg = String(e.message || e);
+    setStatus("custom shader: " + msg.split("\n")[0], "err");
+    postJSON("/shader/report", { error: msg });
+    return false;
+  }
+}
+
+const PALETTES = {
+  ultraviolet:[[0.16,0.03,0.42],[0.55,0.12,0.95],[0.98,0.62,1.0]],
+  acid:[[0.03,0.30,0.10],[0.55,1.00,0.05],[1.00,1.00,0.45]],
+  ember:[[0.18,0.02,0.00],[1.00,0.26,0.04],[1.00,0.78,0.28]],
+  ice:[[0.02,0.10,0.28],[0.10,0.60,0.98],[0.78,0.98,1.00]],
+  mono:[[0.04,0.04,0.05],[0.55,0.55,0.58],[1.00,1.00,1.00]],
+  rave:[[0.92,0.00,0.62],[0.00,0.92,1.00],[1.00,0.92,0.10]],
+  toxic:[[0.04,0.14,0.02],[0.28,0.96,0.16],[0.96,1.00,0.38]],
+  sunset:[[0.24,0.02,0.24],[0.96,0.24,0.36],[1.00,0.82,0.32]]
+};
+const SHADERS = ["tunnel","bars","grid","rings","plasma","warp","bulbs",
+                 "fractal","voronoi","march","kaleido","terrain","glitch","none"];
+
+let cur = { shader:"tunnel", palette:"ultraviolet", u:{}, t:0 };
+let frames = 0, fpsClock = performance.now(), fps = 0;
+
+function resize(){
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const w = Math.floor(innerWidth * dpr), h = Math.floor(innerHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h){
+    canvas.width = w; canvas.height = h;
+    gl.viewport(0, 0, w, h);
+  }
+}
+addEventListener("resize", resize);
+
+function draw(){
+  resize();
+  const pr = (cur.shader === "custom" && customProgram) ? customProgram : builtin;
+  bindProgram(pr);
+  const U = pr.U;
+  gl.uniform2f(U.u_res, canvas.width, canvas.height);
+  gl.uniform1f(U.u_time, cur.t);
+  const mode = Math.max(0, SHADERS.indexOf(cur.shader));
+  gl.uniform1f(U.u_mode, mode);
+  const u = cur.u || {};
+  const g = (k, d) => (typeof u[k] === "number" ? u[k] : d);
+  gl.uniform1f(U.u_hue, g("hue", 0.55));
+  gl.uniform1f(U.u_sat, g("sat", 0.8));
+  gl.uniform1f(U.u_bright, g("bright", 0.65));
+  gl.uniform1f(U.u_speed, g("speed", 1));
+  gl.uniform1f(U.u_zoom, g("zoom", 1));
+  gl.uniform1f(U.u_warp, g("warp", 0.5));
+  gl.uniform1f(U.u_glow, g("glow", 0.45));
+  gl.uniform1f(U.u_grain, g("grain", 0.15));
+  gl.uniform1f(U.u_flash, g("flash", 0));
+  gl.uniform1f(U.u_spin, g("spin", 0));
+  gl.uniform1f(U.u_size, g("size", 1));
+
+  const p = PALETTES[cur.palette] || PALETTES.ultraviolet;
+  gl.uniform3fv(U.u_p0, p[0]); gl.uniform3fv(U.u_p1, p[1]); gl.uniform3fv(U.u_p2, p[2]);
+
+  const a = new Float32Array(6);
+  const by = (n) => { const t = state.tracks.find(x => x.name === n); return t ? t.amp : 0; };
+  a[0] = by("kick"); a[1] = by("bass"); a[2] = by("hat");
+  a[3] = by("snare"); a[4] = by("clap");
+  a[5] = state.tracks.reduce((m, t) => Math.max(m, t.amp), 0);
+  gl.uniform1fv(U.u_a, a);
+
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  frames++;
+  const now = performance.now();
+  if (now - fpsClock > 500){
+    fps = Math.round(frames * 1000 / (now - fpsClock));
+    frames = 0; fpsClock = now;
+    $("#m-fps").textContent = fps;
+  }
+  requestAnimationFrame(draw);
+}
+
+/* ------------------------------------------------------------- transport */
+async function postJSON(url, obj){
+  const r = await fetch(url, {
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body: JSON.stringify(obj)
+  });
+  return r.json();
+}
+
+function setStatus(text, kind){
+  const el = $("#status");
+  el.textContent = text;
+  el.className = kind || "";
+}
+
+function toast(msg){
+  const el = $("#toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove("show"), 1600);
+}
+
+const code = $("#code");
+
+async function run(){
+  const src = code.value;
+  const r = await fetch("/eval", {
+    method: "POST",
+    headers: {"Content-Type": "text/plain; charset=utf-8"},
+    body: src
+  });
+  const res = await r.json();
+  if (!res.ok){
+    setStatus((res.rendered || "compile error").trim(), "err");
+    return false;
+  }
+  setStatus(`compiled · ${res.tracks.join(" · ")} · ${Math.round(res.bpm)} bpm`, "ok");
+  if (res.summary) console.log(res.summary);
+  return true;
+}
+
+function liveRun(){
+  if (!$("#chk-live").checked) return;
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => run().catch(() => {}), 420);
+}
+
+function renderTracks(tracks){
+  const host = $("#tracks");
+  const sig = tracks.map(t => t.name).join("|");
+  if (host.dataset.sig !== sig){
+    host.dataset.sig = sig;
+    host.innerHTML = "";
+    tracks.forEach(t => {
+      const row = document.createElement("div");
+      row.className = "trk";
+      row.innerHTML = `<span class="nm">${t.name}</span><span class="bar"><i></i></span><span class="gn"></span>`;
+      host.appendChild(row);
+    });
+  }
+  tracks.forEach((t, i) => {
+    const row = host.children[i];
+    if (!row) return;
+    row.querySelector("i").style.transform = `scaleX(${Math.min(1, t.amp * 1.6)})`;
+    row.querySelector(".gn").textContent = t.gain.toFixed(2);
+  });
+}
+
+function connect(){
+  const es = new EventSource("/events");
+  es.onopen = () => {
+    state.connected = true;
+    if ($("#status").textContent === "connecting…") setStatus("", "ok");
+  };
+  es.onerror = () => {
+    state.connected = false;
+    setStatus("disconnected — is `algorust serve` still running?", "err");
+  };
+  es.onmessage = (ev) => {
+    let s;
+    try { s = JSON.parse(ev.data); } catch { return; }
+    cur = s;
+    state.tracks = s.tracks || [];
+    state.auto = s.auto;
+    state.muted = s.muted;
+    if (s.shader === "custom" && !customProgram) loadCustom();
+    if (typeof s.crowd === "number"){
+      $("#m-crowd").textContent = s.crowd.toFixed(2);
+      $("#m-people").textContent = s.people | 0;
+    }
+    if ($("#m-strobe")) $("#m-strobe").hidden = !s.flash_limited;
+    if (s.critic && s.critic.said && s.critic.said !== state.criticSaid){
+      state.criticSaid = s.critic.said;
+      showCritic(s.critic.said, s.critic.count);
+    }
+    $("#m-bpm").textContent = Math.round(s.bpm);
+    $("#m-bar").textContent = s.section ? `${Math.floor(s.bar)} (${s.section})` : Math.floor(s.bar);
+    $("#m-dev").textContent = (s.status || "").split("·")[0].trim();
+    renderTracks(state.tracks);
+    $("#btn-auto").classList.toggle("on", !!s.auto);
+    $("#btn-mute").classList.toggle("on", !!s.muted);
+    if (s.agent) $("#agent-state").textContent = s.agent;
+
+    if (s.errors && s.errors.length){
+      $("#status").textContent = s.errors.join("\n");
+      $("#status").className = "err";
+    }
+    const log = s.agent_log || [];
+    const logEl = $("#log");
+    if (log.length){
+      logEl.classList.add("show");
+      logEl.innerHTML = log.map(l => `<div>${l.replace(/[<>&]/g, c => ({"<":"&lt;",">":"&gt;","&":"&amp;"}[c]))}</div>`).join("");
+    } else {
+      logEl.classList.remove("show");
+    }
+  };
+}
+
+/* -------------------------------------------------------------- controls */
+$("#btn-run").onclick = () => run().catch(e => setStatus(String(e), "err"));
+$("#btn-hide").onclick = () => $("#panel").classList.add("hidden");
+$("#btn-auto").onclick = async () => {
+  const r = await postJSON("/auto", {});
+  toast(r.auto ? "agent is directing" : "manual control");
+};
+$("#btn-cue").onclick = async () => {
+  const r = await postJSON("/cue", { source: code.value });
+  if (r.ok) {
+    toast("cued for bar " + r.at);
+    $("#cue-hint").textContent = "→ bar " + r.at;
+  } else {
+    paintMarks(r.errors || []);
+    setStatus((r.errors || []).map(e => "line " + e.line + ": " + e.msg).join(" · ") || r.error, "err");
+  }
+};
+
+let learnLessons = [];
+let learnIndex = 0;
+let learnOpen = false;
+let learnTimer = null;
+
+async function loadLessons(){
+  try {
+    const r = await fetch("/api/tutorial").then(x => x.json());
+    learnLessons = r.lessons || [];
+    return true;
+  } catch { return false; }
+}
+
+function paintDots(){
+  const host = $("#learn-dots");
+  host.innerHTML = "";
+  learnLessons.forEach((l, i) => {
+    const b = document.createElement("button");
+    b.className = "learn-dot" + (l.done ? " done" : "") + (i === learnIndex ? " now" : "");
+    b.textContent = l.done ? "✓" : String(l.id);
+    b.title = l.title;
+    b.onclick = () => showLesson(i, true);
+    host.appendChild(b);
+  });
+  const done = learnLessons.filter(l => l.done).length;
+  $("#learn-count").textContent = done + "/" + learnLessons.length;
+}
+
+function learnStatus(text, kind){
+  const el = $("#learn-status");
+  el.textContent = text;
+  el.className = "learn-status" + (kind ? " " + kind : "");
+  if (kind === "ok") $("#learnpane").classList.add("pass");
+  if (kind === "bad") $("#learnpane").classList.remove("pass");
+}
+
+function esc(s){
+  return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+}
+
+// The checklist is the map through a lesson: each row is one thing the patch
+// has to do, and it ticks the moment the code satisfies it.
+function renderChecks(items){
+  const host = $("#learn-checks");
+  host.innerHTML = "";
+  (items || []).forEach(it => {
+    const row = document.createElement("div");
+    row.className = "chk " + (it.ok ? "ok" : "no");
+    const det = (it.detail && !it.ok) ? ` <span class="det">· ${esc(it.detail)}</span>` : "";
+    row.innerHTML = `<span class="tick">${it.ok ? "✓" : "○"}</span><span>${esc(it.label)}${det}</span>`;
+    host.appendChild(row);
+  });
+  const total = (items || []).length;
+  const done = (items || []).filter(i => i.ok).length;
+  return { total, done };
+}
+
+// Put the caret on the line that needs work, selected, so typing replaces it.
+function focusLine(needle, doFocus){
+  if (!needle) return;
+  const i = code.value.indexOf(needle);
+  if (i < 0) return;
+  const start = code.value.lastIndexOf("\n", i - 1) + 1;
+  let end = code.value.indexOf("\n", i);
+  if (end < 0) end = code.value.length;
+  if (doFocus) code.focus();
+  code.setSelectionRange(start, end);
+  const lh = parseFloat(getComputedStyle(code).lineHeight) || 19;
+  const line = code.value.slice(0, start).split("\n").length - 1;
+  code.scrollTop = Math.max(0, (line - 2) * lh);
+  code.scrollLeft = 0;
+  paintChips();
+}
+
+function showLesson(i, audition){
+  if (!learnLessons.length) return;
+  learnIndex = Math.max(0, Math.min(learnLessons.length - 1, i));
+  const l = learnLessons[learnIndex];
+  $("#learn-title").textContent = "Lesson " + l.id + " · " + l.title;
+  $("#learn-idea").textContent = l.idea;
+  $("#learn-task").textContent = "TASK: " + l.task;
+  learnStatus("checking…", "");
+  paintDots();
+  if (audition){
+    // Load the starting patch and play it, so the lesson is audible while you edit.
+    code.value = l.starter;
+    run().catch(() => {});
+  }
+  focusLine(l.focus);
+  learnCheck();
+}
+
+async function learnCheck(){
+  if (!learnOpen || !learnLessons.length) return;
+  const l = learnLessons[learnIndex];
+  const r = await postJSON("/tutorial/check", { id: l.id, source: code.value });
+  if (!r || (!r.items && !r.error)) return;
+  const { total, done } = renderChecks(r.items);
+  if (r.ok){
+    learnStatus("✓ " + (r.title || l.title) + " — all " + total + " done. This one is yours, NEXT →", "ok");
+    l.done = true;
+    paintDots();
+  } else if (r.items){
+    learnStatus(done + " of " + total + " — the ones marked ○ are left", "");
+    $("#learnpane").classList.remove("pass");
+  } else {
+    // A compile error: there is nothing to tick until it parses, so mark the
+    // line the parser stopped on and keep the message short.
+    $("#learn-checks").innerHTML = "";
+    learnStatus(r.error, "bad");
+    const m = /line (\d+)/.exec(r.error || "");
+    paintMarks(m ? [{ line: Number(m[1]), msg: r.error }] : []);
+  }
+}
+
+function learnInput(){
+  if (!learnOpen) return;
+  clearTimeout(learnTimer);
+  learnTimer = setTimeout(learnCheck, 420);
+}
+
+// The critic has opinions; they arrive with the state stream.
+let criticTimer = null;
+function showCritic(text, count){
+  const box = $("#critic");
+  if (!box) return;
+  $("#critic-text").textContent = text;
+  box.hidden = false;
+  clearTimeout(criticTimer);
+  criticTimer = setTimeout(() => { box.hidden = true; }, 12000);
+}
+$("#critic-close").onclick = () => { $("#critic").hidden = true; };
+$("#btn-critic").onclick = async () => {
+  const r = await fetch("/api/state").then(x => x.json()).catch(() => null);
+  if (r && r.critic && r.critic.said) showCritic(r.critic.said, r.critic.count);
+  else showCritic("nothing to complain about yet — it starts counting after bar 8.", 0);
+};
+$("#btn-fill").onclick = async () => {
+  const r = await postJSON("/critic/fill", {});
+  if (r && r.ok){
+    toast(r.message || "fill added");
+    const s = await fetch("/api/source").then(x => x.json()).catch(() => null);
+    if (s && typeof s.source === "string") code.value = s.source;
+  } else {
+    toast((r && r.error) || "could not add a fill");
+  }
+};
+
+// ---- the shader agent -----------------------------------------------------
+function setSb(text, kind){
+  const el = $("#sb-status");
+  el.textContent = text;
+  el.className = "hint" + (kind === "ok" ? " ok" : kind === "err" ? " err" : "");
+}
+
+async function openShaderbot(){
+  $("#shaderbot").hidden = false;
+  const r = await fetch("/api/shader").then(x => x.json()).catch(() => null);
+  if (r){
+    $("#sb-code").value = r.source || "";
+    setSb(r.source ? `current: ${r.origin || "saved"}` : "nothing written yet — describe something", "");
+  }
+  setTimeout(() => $("#sb-prompt").focus(), 80);
+}
+
+function closeShaderbot(){ $("#shaderbot").hidden = true; }
+
+async function writeShader(){
+  const prompt = $("#sb-prompt").value.trim();
+  if (!prompt) return setSb("say what you want it to look like", "err");
+  setSb("writing…", "");
+  $("#sb-write").disabled = true;
+  try {
+    const r = await postJSON("/shader/write", { prompt });
+    if (!r || !r.ok) return setSb((r && r.error) || "the agent did not answer", "err");
+    $("#sb-code").value = r.source;
+    const ok = await loadCustom(true);
+    setSb(ok ? `written by ${r.origin} — compiled. press USE IN THIS PATCH` : `written, but it does not compile: see status`, ok ? "ok" : "err");
+  } catch (e) {
+    setSb(String(e.message || e), "err");
+  } finally {
+    $("#sb-write").disabled = false;
+  }
+}
+
+async function saveShaderEdits(){
+  const r = await postJSON("/shader/save", { source: $("#sb-code").value });
+  if (r && r.ok){ setSb("saved", "ok"); await loadCustom(true); }
+  else setSb((r && r.error) || "could not save", "err");
+}
+
+// Put `shader custom` into the patch: replace an existing stage line, or add a block.
+function useCustomShader(){
+  const src = code.value;
+  if (!/^\s*stage\s*\{/m.test(src)){
+    code.value = src.replace(/\s*$/, "\n\nstage {\n  shader custom\n  palette rave\n}\n");
+  } else if (/^\s*shader\s+\S+/m.test(src)){
+    code.value = src.replace(/^(\s*)shader\s+\S+.*$/m, "$1shader custom");
+  } else {
+    code.value = src.replace(/^\s*stage\s*\{/m, (m) => m + "\n  shader custom");
+  }
+  code.dispatchEvent(new Event("input"));
+  run().catch(() => {});
+  toast("stage → shader custom · RUN");
+  closeShaderbot();
+}
+
+$("#btn-shader").onclick = openShaderbot;
+$("#sb-close").onclick = closeShaderbot;
+$("#sb-write").onclick = writeShader;
+$("#sb-save").onclick = saveShaderEdits;
+$("#sb-use").onclick = useCustomShader;
+$("#sb-examples").addEventListener("click", (e) => {
+  const b = e.target.closest(".chip");
+  if (!b) return;
+  $("#sb-prompt").value = b.textContent;
+  $("#sb-prompt").focus();
+});
+$("#sb-prompt").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)){ e.preventDefault(); writeShader(); }
+  if (e.key === "Escape") closeShaderbot();
+});
+
+// ---- the reference, open beside the editor --------------------------------
+let refSections = null;
+let refQuery = "";
+
+async function loadRef(){
+  if (refSections) return refSections;
+  try {
+    const r = await fetch("/api/ref").then(x => x.json());
+    refSections = r.sections || [];
+  } catch { refSections = []; }
+  return refSections;
+}
+
+function refMatches(row, sec, q){
+  if (!q) return true;
+  const hay = (sec.title + " " + row.key + " " + row.text).toLowerCase();
+  return q.split(/\s+/).every(w => hay.includes(w));
+}
+
+function paintRef(){
+  const body = $("#ref-body");
+  const q = refQuery.trim().toLowerCase();
+  body.innerHTML = "";
+  let shown = 0;
+  (refSections || []).forEach(sec => {
+    const rows = sec.rows.filter(row => refMatches(row, sec, q));
+    if (!rows.length) return;
+    shown += rows.length;
+    const box = document.createElement("div");
+    box.className = "ref-sec";
+    const h = document.createElement("h4");
+    h.textContent = sec.title;
+    box.appendChild(h);
+    if (sec.blurb){
+      const p = document.createElement("p");
+      p.textContent = sec.blurb;
+      box.appendChild(p);
+    }
+    rows.forEach(row => {
+      const el = document.createElement("div");
+      el.className = "ref-row";
+      el.innerHTML = `<span class="k">${esc(row.key)}</span><span class="t">${esc(row.text)}</span>`;
+      el.title = `click to insert: ${row.insert}`;
+      el.onmousedown = (e) => { e.preventDefault(); insertRef(row, el); };
+      box.appendChild(el);
+    });
+    body.appendChild(box);
+  });
+  if (!shown){
+    const d = document.createElement("div");
+    d.className = "ref-empty";
+    d.textContent = q ? `nothing matches “${refQuery}”` : "the reference did not load — is the server running?";
+    body.appendChild(d);
+  }
+}
+
+function insertRef(row, el){
+  const v = code.value;
+  let start = code.selectionStart;
+  const after = v.slice(start);
+  // Match the indentation of the line the caret is on.
+  const lineStart = v.lastIndexOf("\n", start - 1) + 1;
+  const lineIndent = (v.slice(lineStart, start).match(/^\s*/) || [""])[0];
+  const indent = row.insert.includes("\n") ? lineIndent : "";
+  const text = row.insert.split("\n").map((l, i) => (i === 0 ? indent + l : lineIndent + l)).join("\n");
+  const tail = after.startsWith("\n") || after === "" ? "" : "\n";
+  code.value = v.slice(0, start) + text + tail + after;
+  const at = start + text.length + tail.length;
+  code.focus();
+  code.setSelectionRange(at, at);
+  code.dispatchEvent(new Event("input"));
+  if (el){
+    el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 320);
+  }
+}
+
+function setRef(open){
+  const box = $("#ref");
+  if (!box) return;
+  box.hidden = !open;
+  localStorage.setItem("ref-open", open ? "1" : "0");
+  if (open){
+    loadRef().then(paintRef);
+    setTimeout(() => $("#ref-q").focus(), 60);
+  }
+}
+function refOpen(){ return !$("#ref").hidden; }
+
+$("#btn-ref").onclick = () => setRef(!refOpen());
+$("#ref-close").onclick = () => setRef(false);
+$("#ref-q").addEventListener("input", (e) => { refQuery = e.target.value; paintRef(); });
+$("#ref-q").addEventListener("keydown", (e) => { if (e.key === "Escape"){ e.preventDefault(); setRef(false); } });
+addEventListener("keydown", (e) => {
+  const typing = /^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName);
+  if (e.key === "F1" || (e.key === "?" && !typing)){
+    e.preventDefault();
+    setRef(!refOpen());
+  } else if (e.key === "Escape" && refOpen() && !typing){
+    setRef(false);
+  }
+});
+if (localStorage.getItem("ref-open") === "1") setRef(true);
+
+async function openLearn(){
+  if (!learnLessons.length && !(await loadLessons())) return toast("no lessons available");
+  learnOpen = true;
+  $("#learnpane").hidden = false;
+  $("#panel").classList.add("tutorial");
+  const first = learnLessons.findIndex(l => !l.done);
+  showLesson(first < 0 ? 0 : first, true);
+  toast("tutorial on — checks run as you type");
+}
+
+$("#btn-learn").onclick = openLearn;
+$("#learn-close").onclick = () => {
+  learnOpen = false;
+  $("#learnpane").hidden = true;
+  $("#panel").classList.remove("tutorial");
+};
+$("#learn-prev").onclick = () => showLesson(learnIndex - 1, true);
+$("#learn-next").onclick = () => showLesson(learnIndex + 1, true);
+$("#learn-starter").onclick = () => showLesson(learnIndex, true);
+$("#learn-hint").onclick = () => {
+  const l = learnLessons[learnIndex];
+  if (l) learnStatus("hint: " + l.hint, "");
+};
+$("#learn-reset").onclick = async () => {
+  await postJSON("/tutorial/reset", {});
+  await loadLessons();
+  showLesson(0, false);
+};
+
+// ---- writing assistance -------------------------------------------------
+// A completion list for every keyword the language has, value chips for the
+// block the caret is in, and red marks on the lines that do not compile.
+
+// The panel is a filtered box, which makes it the containing block for
+// position:fixed children. Overlays belong to <body> so their coordinates are
+// viewport coordinates, like the caret math assumes.
+document.body.appendChild($("#ac"));
+document.body.appendChild($("#marks"));
+
+const AC_ITEMS = [
+  ["bpm","top"],["scale","top"],["root","top"],["swing","top"],["title","top"],
+  ["track","block"],["inst","block"],["stage","block"],["automate","block"],["arrange","block"],
+  ["seq","track"],["notes","track"],["sound","track"],["osc","track"],["step","track"],
+  ["gain","track"],["cutoff","track"],["res","track"],["drive","track"],["attack","track"],
+  ["decay","track"],["sustain","track"],["release","track"],["duck","track"],["glide","track"],
+  ["chance","track"],["humanize","track"],["lfo","track"],["lfo_depth","track"],["lfo_cut","track"],
+  ["vel","track"],["sample","track"],["loop","track"],["pitch","track"],
+  ["shader","stage"],["palette","stage"],["hue","stage"],["flash","stage"],["glow","stage"],
+  ["bars","arrange"],["glue","master"],["ceiling","master"],["eq_low","master"],["eq_high","master"],
+  ["euclid","fn"],["chord","fn"],["arp","fn"],
+  ["kick","sound"],["snare","sound"],["hat","sound"],["rim","sound"],["clap","sound"],
+  ["tom","sound"],["shaker","sound"],["saw","wave"],["square","wave"],["sine","wave"],
+  ["triangle","wave"],["noise","wave"],["minor","scale"],["major","scale"],["dorian","scale"],
+  ["phrygian","scale"],["tunnel","shader"],["grid","shader"],["warp","shader"],
+  ["ember","palette"],["ice","palette"],["acid","palette"]
+].map(([name, kind]) => ({ name, kind }));
+
+let acList = [], acIndex = 0, acFrom = 0;
+let lastErrors = [];
+
+function charWidth(st){
+  charWidth.cache = charWidth.cache || {};
+  const key = st.font || "";
+  if (charWidth.cache[key]) return charWidth.cache[key];
+  const cv = document.createElement("canvas").getContext("2d");
+  cv.font = key || "12.5px ui-monospace, monospace";
+  const w = cv.measureText("M").width || 7.5;
+  charWidth.cache[key] = w;
+  return w;
+}
+
+function caretXY(){
+  const v = code.value, p = code.selectionStart;
+  const before = v.slice(0, p);
+  const line = before.split("\n").length - 1;
+  const col = p - before.lastIndexOf("\n") - 1;
+  const st = getComputedStyle(code);
+  const lh = parseFloat(st.lineHeight) || 19;
+  const r = code.getBoundingClientRect();
+  return {
+    x: r.left + parseFloat(st.paddingLeft) + col * charWidth(st) - code.scrollLeft,
+    y: r.top + parseFloat(st.paddingTop) + (line + 1) * lh - code.scrollTop
+  };
+}
+
+function inString(){
+  const p = code.selectionStart;
+  const start = code.value.lastIndexOf("\n", p - 1) + 1;
+  const text = code.value.slice(start, p);
+  return (text.match(/"/g) || []).length % 2 === 1;
+}
+
+function wordAtCaret(){
+  let i = code.selectionStart;
+  while (i > 0 && /[A-Za-z0-9_]/.test(code.value[i - 1])) i--;
+  return { start: i, text: code.value.slice(i, code.selectionStart) };
+}
+
+function acHide(){
+  const el = $("#ac");
+  if (el) el.hidden = true;
+}
+
+function acPaint(){
+  const el = $("#ac");
+  el.innerHTML = "";
+  acList.forEach((it, i) => {
+    const d = document.createElement("div");
+    d.className = i === acIndex ? "sel" : "";
+    d.innerHTML = "<span>" + esc(it.name) + "</span><span class='k'>" + it.kind + "</span>";
+    d.onmousedown = (e) => { e.preventDefault(); acIndex = i; acAccept(); };
+    el.appendChild(d);
+  });
+}
+
+function acUpdate(){
+  if (inString()) return acHide();
+  const w = wordAtCaret();
+  if (!w.text || w.text.length < 2) return acHide();
+  const q = w.text.toLowerCase();
+  const seen = new Set();
+  acList = AC_ITEMS.filter(it => {
+    if (!it.name.startsWith(q) || it.name === q || seen.has(it.name)) return false;
+    seen.add(it.name);
+    return true;
+  }).slice(0, 8);
+  if (!acList.length) return acHide();
+  acFrom = w.start;
+  acIndex = 0;
+  acPaint();
+  const { x, y } = caretXY();
+  const box = code.getBoundingClientRect();
+  const el = $("#ac");
+  // Keep the list on screen even when the caret's line is scrolled out of the
+  // small editor: it hugs the caret when it can, the editor's edge when not.
+  el.style.left = Math.max(4, Math.min(x, innerWidth - 200)) + "px";
+  el.style.top = Math.max(4, Math.min(Math.max(y + 2, box.top + 4), box.bottom + 4)) + "px";
+  el.hidden = false;
+}
+
+function acAccept(){
+  const it = acList[acIndex];
+  if (!it) return acHide();
+  const caret = code.selectionStart;
+  const before = code.value.slice(0, acFrom);
+  const after = code.value.slice(caret);
+  const tail = it.kind === "sound" || it.kind === "wave" || it.kind === "scale" ||
+               it.kind === "shader" || it.kind === "palette" ? "" : " ";
+  const text = it.name + tail;
+  code.value = before + text + after;
+  const pos = before.length + text.length;
+  code.setSelectionRange(pos, pos);
+  acHide();
+  code.dispatchEvent(new Event("input"));
+}
+
+code.addEventListener("keydown", (e) => {
+  if ($("#ac").hidden && e.key !== "Escape") return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp"){
+    if ($("#ac").hidden) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const n = acList.length;
+    acIndex = (acIndex + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+    acPaint();
+    return;
+  }
+  if ((e.key === "Enter" || e.key === "Tab") && !$("#ac").hidden){
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    acAccept();
+    return;
+  }
+  if (e.key === "Escape") acHide();
+});
+
+// --- chips: the keys that make sense right here -------------------------
+const CHIPS = {
+  global: ["bpm","scale","root","swing","arrange","automate"],
+  track: ["seq","notes","sound","osc","step","gain","cutoff","res","drive","attack","decay","duck","glide","chance","vel"],
+  stage: ["shader","palette","hue","flash","glow"],
+  automate: ["bars"],
+  arrange: ["bars"]
+};
+
+function blockAtCaret(){
+  const lines = code.value.slice(0, code.selectionStart).split("\n");
+  const stack = [];
+  const all = lines;
+  for (let i = 0; i < all.length; i++){
+    const line = all[i];
+    const open = (line.match(/\{/g) || []).length;
+    const close = (line.match(/\}/g) || []).length;
+    for (let k = 0; k < open - close; k++){
+      const m = line.match(/^\s*([A-Za-z]+)/);
+      stack.push(m ? m[1] : "track");
+    }
+    for (let k = 0; k < close - open; k++) stack.pop();
+  }
+  const top = stack[stack.length - 1] || "global";
+  if (top === "stage") return "stage";
+  if (top === "automate") return "automate";
+  if (top === "arrange") return "arrange";
+  if (top === "track" || top === "inst") return "track";
+  if (top === "global") return "global";
+  return top;
+}
+
+// The strip should be there before the first keystroke, too.
+code.addEventListener("focus", paintChips);
+setTimeout(paintChips, 700);
+
+function insertChip(name){
+  const pos = code.selectionStart;
+  const text = name + " ";
+  code.value = code.value.slice(0, pos) + text + code.value.slice(code.selectionEnd);
+  const at = pos + text.length;
+  code.focus();
+  code.setSelectionRange(at, at);
+  code.dispatchEvent(new Event("input"));
+}
+
+function paintChips(){
+  const kind = blockAtCaret();
+  const list = CHIPS[kind] || CHIPS.global;
+  $("#assist-lbl").textContent = kind === "global" ? "top level" : kind;
+  const host = $("#assist-chips");
+  host.innerHTML = "";
+  list.forEach(name => {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.textContent = name;
+    b.onmousedown = (e) => { e.preventDefault(); insertChip(name); };
+    host.appendChild(b);
+  });
+}
+
+// --- error marks: a red bar on every line that does not compile ---------
+function paintMarks(errs){
+  lastErrors = errs || [];
+  const host = $("#marks");
+  if (!host) return;
+  host.innerHTML = "";
+  if (!lastErrors.length) return;
+  // One frame later the textarea has clamped its scroll, so the bars line up.
+  requestAnimationFrame(() => {
+    const st = getComputedStyle(code);
+    const lh = parseFloat(st.lineHeight) || 19;
+    const r = code.getBoundingClientRect();
+    host.style.left = (r.left + 1) + "px";
+    host.style.top = (r.top + parseFloat(st.paddingTop) - code.scrollTop) + "px";
+    lastErrors.forEach(e => {
+      const i = document.createElement("i");
+      i.style.top = ((e.line - 1) * lh) + "px";
+      i.title = e.msg || "";
+      host.appendChild(i);
+    });
+  });
+}
+
+async function refreshScenes(){
+  try {
+    const r = await fetch("/api/scenes").then(x => x.json());
+    const sel = $("#scene-list");
+    sel.innerHTML = "";
+    (r.scenes || []).forEach(n => {
+      const o = document.createElement("option");
+      o.value = n; o.textContent = n;
+      sel.appendChild(o);
+    });
+  } catch {}
+}
+$("#btn-scene-save").onclick = async () => {
+  const name = $("#scene-name").value.trim();
+  if (!name) return toast("name it first");
+  const r = await postJSON("/scene/save", { name });
+  toast(r.ok ? "saved " + name : r.error);
+  await refreshScenes();
+};
+$("#btn-scene-load").onclick = async () => {
+  const name = $("#scene-list").value;
+  if (!name) return toast("no scenes yet");
+  const r = await postJSON("/scene/load", { name });
+  toast(r.ok ? name + " at bar " + r.at : (r.error || "load failed"));
+};
+$("#btn-hush").onclick = async () => { await fetch("/hush", {method:"POST"}); toast("hushed"); };
+$("#btn-mute").onclick = async () => {
+  const r = await postJSON("/mute", {});
+  toast(r.muted ? "muted" : "unmuted");
+};
+$("#btn-full").onclick = () => {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+  else document.exitFullscreen();
+};
+
+let recorder = null, chunks = [];
+$("#btn-rec").onclick = async () => {
+  const btn = $("#btn-rec");
+  if (recorder && recorder.state === "recording"){
+    recorder.stop();
+    return;
+  }
+  try {
+    const stream = canvas.captureStream(60);
+    const mime = ["video/webm;codecs=vp9","video/webm;codecs=vp8","video/webm"]
+      .find(m => MediaRecorder.isTypeSupported(m)) || "";
+    recorder = new MediaRecorder(stream, mime ? {mimeType:mime, videoBitsPerSecond: 8_000_000} : undefined);
+    chunks = [];
+    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    recorder.onstop = () => {
+      const blob = new Blob(chunks, {type:"video/webm"});
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `algorust-${Date.now()}.webm`;
+      a.click();
+      btn.classList.remove("on");
+      btn.textContent = "REC";
+      toast("saved visual capture");
+    };
+    recorder.start();
+    btn.classList.add("on");
+    btn.textContent = "STOP";
+    toast("recording canvas");
+  } catch (e) {
+    setStatus("recording unavailable: " + e.message, "err");
+  }
+};
+
+$("#btn-ask").onclick = async () => {
+  const prompt = $("#prompt").value.trim();
+  if (!prompt) return;
+  setStatus("agent is writing…");
+  try {
+    const r = await postJSON("/agent", {prompt});
+    if (!r.ok){ setStatus("agent: " + (r.error || "failed"), "err"); return; }
+    code.value = r.source;
+    setStatus(`agent (${r.used}) wrote a patch · press RUN to stage it`, "ok");
+    toast(r.used === "llm" ? "agent wrote code" : "offline agent wrote code");
+  } catch (e) {
+    setStatus(String(e), "err");
+  }
+};
+$("#prompt").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); $("#btn-ask").click(); }
+});
+
+code.addEventListener("input", () => { liveRun(); learnInput(); acUpdate(); paintChips(); });
+code.addEventListener("click", () => { paintChips(); acHide(); });
+code.addEventListener("scroll", () => { paintMarks(lastErrors); acUpdate(); });
+code.addEventListener("keydown", (e) => {
+  if (e.key === "Tab" && !$("#ac").hidden) return;
+  if (e.key === "Tab"){
+    e.preventDefault();
+    const s = code.selectionStart, t = code.selectionEnd;
+    code.value = code.value.slice(0, s) + "  " + code.value.slice(t);
+    code.selectionStart = code.selectionEnd = s + 2;
+    liveRun();
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter"){ e.preventDefault(); run(); }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s"){ e.preventDefault(); run(); }
+});
+
+addEventListener("keydown", (e) => {
+  const tag = (e.target.tagName || "").toLowerCase();
+  if (tag === "textarea" || tag === "input") return;
+  if (e.key === "`") $("#panel").classList.toggle("hidden");
+  if (e.key === "Enter") run();
+});
+
+/* ------------------------------------------------------- agent settings */
+const sheet = $("#settings");
+
+function setSheet(text, kind){
+  const el = $("#set-status");
+  el.textContent = text;
+  el.className = "hint " + (kind || "");
+}
+
+async function openSettings(){
+  setSheet("");
+  try {
+    const s = await fetch("/api/settings").then(r => r.json());
+    $("#set-base").value = s.base || "";
+    $("#set-model").value = s.model || "";
+    $("#set-key").value = "";
+    $("#set-hint").textContent = s.has_key
+      ? `a key is already saved (${s.key_hint}) — leave the field empty to keep it`
+      : "no key yet — the agent falls back to the offline composer";
+  } catch (e) {
+    $("#set-hint").textContent = "could not load settings";
+  }
+  sheet.hidden = false;
+  setTimeout(() => $("#set-key").focus(), 30);
+}
+
+function closeSettings(){ sheet.hidden = true; }
+
+$("#btn-settings").onclick = openSettings;
+$("#set-close").onclick = closeSettings;
+$("#set-cancel").onclick = closeSettings;
+
+$("#set-save").onclick = async () => {
+  const body = {
+    base: $("#set-base").value.trim(),
+    model: $("#set-model").value.trim()
+  };
+  const key = $("#set-key").value.trim();
+  if (key) body.api_key = key;
+  setSheet("saving…");
+  try {
+    const r = await postJSON("/api/settings", body);
+    if (!r.ok){ setSheet(r.error || "could not save", "err"); return; }
+    const s = r.settings || {};
+    $("#set-key").value = "";
+    $("#set-hint").textContent = s.has_key
+      ? `saved — key ${s.key_hint}, model ${s.model}`
+      : "no key — the agent falls back to the offline composer";
+    setSheet(s.has_key ? `saved · ${s.model}` : "saved · offline composer", "ok");
+    toast(s.has_key ? "API key saved" : "key cleared");
+  } catch (e) {
+    setSheet(String(e), "err");
+  }
+};
+
+$("#set-clear").onclick = async () => {
+  try {
+    const r = await postJSON("/api/settings", {clear_key: true});
+    if (!r.ok){ setSheet(r.error || "could not clear", "err"); return; }
+    $("#set-hint").textContent = "no key — the agent falls back to the offline composer";
+    setSheet("key cleared", "ok");
+    toast("API key removed");
+  } catch (e) {
+    setSheet(String(e), "err");
+  }
+};
+
+$("#set-test").onclick = async () => {
+  setSheet("testing the key…");
+  try {
+    const r = await postJSON("/api/settings/test", {});
+    if (r.ok) setSheet(`works · ${r.model} answered “${r.reply}”`, "ok");
+    else setSheet(r.error || "the API rejected the request", "err");
+  } catch (e) {
+    setSheet(String(e), "err");
+  }
+};
+
+["#set-key", "#set-base", "#set-model"].forEach(sel => {
+  $(sel).addEventListener("keydown", (e) => { if (e.key === "Enter") $("#set-save").click(); });
+});
+
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !sheet.hidden){
+    e.preventDefault();
+    e.stopPropagation();
+    closeSettings();
+  }
+}, true);
+
+/* ------------------------------------------------------------------- boot */
+(async function boot(){
+  try {
+    const r = await fetch("/api/source").then(r => r.json());
+    code.value = r.source || "";
+    if (r.status) setStatus(r.status, "ok");
+  } catch {}
+  await refreshScenes();
+  try {
+    const cheatsheet = await fetch("/cheatsheet").then(r => r.text());
+    $("#cheatsheet").textContent = cheatsheet;
+  } catch {}
+  connect();
+  resize();
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>

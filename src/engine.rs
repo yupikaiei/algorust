@@ -1,0 +1,1634 @@
+//! The sequencer + mixer. One `Engine` renders stereo audio for a whole set.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::automation::{Param, Ramp};
+use crate::dsp::{Adsr, Delay, Onepole, Reverb, Rng, Svf, midi_pitch};
+use crate::patch::{Drum, NoteStep, Patch, Wave};
+use crate::settings::Settings;
+
+pub const MAX_VOICES: usize = 256;
+const TAU: f32 = std::f32::consts::TAU;
+
+/// Per-track live levels, read by the visual thread. Lock-free.
+pub struct Meters {
+    pub names: Vec<String>,
+    amps: Vec<AtomicU32>,
+    hits: Vec<AtomicU32>,
+    beat: AtomicU32,
+    bar: AtomicU32,
+    time: AtomicU32,
+    bpm: AtomicU32,
+    pub generation: AtomicU64,
+}
+
+impl Meters {
+    pub fn new(names: Vec<String>) -> Self {
+        let n = names.len();
+        Self {
+            names,
+            amps: (0..n).map(|_| AtomicU32::new(0)).collect(),
+            hits: (0..n).map(|_| AtomicU32::new(0)).collect(),
+            beat: AtomicU32::new(0),
+            bar: AtomicU32::new(0),
+            time: AtomicU32::new(0),
+            bpm: AtomicU32::new(128.0f32.to_bits()),
+            generation: AtomicU64::new(1),
+        }
+    }
+
+    fn set_f32(a: &AtomicU32, v: f32) {
+        a.store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    fn get_f32(a: &AtomicU32) -> f32 {
+        f32::from_bits(a.load(Ordering::Relaxed))
+    }
+
+    pub fn amp(&self, i: usize) -> f32 {
+        self.amps.get(i).map(|a| Self::get_f32(a)).unwrap_or(0.0)
+    }
+
+    pub fn hit(&self, i: usize) -> f32 {
+        self.hits.get(i).map(|a| Self::get_f32(a)).unwrap_or(0.0)
+    }
+
+    pub fn beat(&self) -> f32 {
+        Self::get_f32(&self.beat)
+    }
+
+    pub fn bar(&self) -> f32 {
+        Self::get_f32(&self.bar)
+    }
+
+    pub fn time(&self) -> f32 {
+        Self::get_f32(&self.time)
+    }
+
+    pub fn bpm(&self) -> f32 {
+        Self::get_f32(&self.bpm)
+    }
+}
+
+/// State shared between the audio thread, the editor server and the CLI.
+pub struct Shared {
+    pub meters: Mutex<Arc<Meters>>,
+    pub pending: Mutex<Option<Patch>>,
+    pub patch: Mutex<Option<Patch>>,
+    pub source: Mutex<String>,
+    pub log: Mutex<Vec<String>>,
+    pub status: Mutex<String>,
+    pub muted: AtomicBool,
+    pub hush: AtomicBool,
+    pub auto: AtomicBool,
+    pub swaps: AtomicU64,
+    pub running: AtomicBool,
+    /// Agent provider settings, editable from the browser.
+    pub settings: Mutex<Settings>,
+    /// Where `settings` is persisted; tests point this at a temp file.
+    pub settings_path: Mutex<std::path::PathBuf>,
+    /// Ramps handed to the audio thread (drained on the next block).
+    pub pending_ramps: Mutex<Vec<Ramp>>,
+    /// The schedule the engine is currently following, for the UI and tests.
+    pub ramps: Mutex<Vec<Ramp>>,
+    /// A patch waiting for the next bar line, instead of applying immediately.
+    pub cue: Mutex<Option<(Patch, f64)>>,
+    /// Named snapshots of the source, for the editor.
+    pub scenes: Mutex<std::collections::BTreeMap<String, String>>,
+    /// Which tutorial lessons are done; persisted next to the settings.
+    pub tutorial: Mutex<crate::tutorial::Progress>,
+    /// Taps from the audience page, the source of the `crowd` signal.
+    pub crowd: Mutex<crate::crowd::Crowd>,
+    /// What the critic last said, and when it said it.
+    pub critic: Mutex<Critic>,
+    /// The strobe governor: `flash` cannot exceed its rate.
+    pub flash_guard: Mutex<crate::stage::FlashGuard>,
+    /// The agent-written shader: the body (for editing) and the browser's last
+    /// compile error (so the next request can fix it).
+    pub custom_shader: Mutex<CustomShader>,
+}
+
+impl Critic {
+    /// Feed it the bar and what the patch looks like. It answers with the index
+    /// of a line to say, or nothing, and remembers why.
+    ///
+    /// It stays quiet for the first eight bars (a set has to start), and then
+    /// speaks only when the patch has been identical for sixteen bars *and* it
+    /// has not spoken for sixteen, so it cannot nag.
+    pub fn observe(&mut self, bar: f64, signature: &str) -> Option<u64> {
+        if signature != self.signature {
+            self.signature = signature.to_string();
+            self.last_change_bar = bar;
+            return None;
+        }
+        if bar < 8.0 || bar - self.last_change_bar < 16.0 || bar - self.bar < 16.0 {
+            return None;
+        }
+        let n = self.count;
+        self.count += 1;
+        self.bar = bar;
+        Some(n)
+    }
+}
+
+/// The user-written (or agent-written) shader and what went wrong with it.
+#[derive(Debug, Clone, Default)]
+pub struct CustomShader {
+    /// The function body, without the wrapper.
+    pub body: String,
+    /// The last compile error the browser reported, if any.
+    pub error: String,
+    /// Who wrote the current one ("model (deepseek-chat)", "composer …").
+    pub origin: String,
+}
+
+impl CustomShader {
+    pub fn load() -> Self {
+        let body = crate::shaderbot::strip_wrapper(&crate::shaderbot::load());
+        Self {
+            body,
+            error: String::new(),
+            origin: if crate::shaderbot::load().is_empty() {
+                "none".into()
+            } else {
+                "saved".into()
+            },
+        }
+    }
+}
+
+/// The app's opinion of the performance so far.
+#[derive(Debug, Default, Clone)]
+pub struct Critic {
+    /// The last thing it said, for the editor.
+    pub said: String,
+    /// The bar it said it at.
+    pub bar: f64,
+    /// Bars at which it last saw a change, so it can measure stagnation.
+    pub last_change_bar: f64,
+    /// What the patch looked like then.
+    pub signature: String,
+    /// How many times it has spoken; a quiet gig says nothing.
+    pub count: u64,
+}
+
+impl Shared {
+    pub fn new(patch: &Patch) -> Arc<Self> {
+        let names = patch.tracks.iter().map(|t| t.name.clone()).collect();
+        Arc::new(Self {
+            meters: Mutex::new(Arc::new(Meters::new(names))),
+            pending: Mutex::new(None),
+            patch: Mutex::new(Some(patch.clone())),
+            source: Mutex::new(String::new()),
+            log: Mutex::new(Vec::new()),
+            status: Mutex::new(String::new()),
+            muted: AtomicBool::new(false),
+            hush: AtomicBool::new(false),
+            auto: AtomicBool::new(false),
+            swaps: AtomicU64::new(0),
+            running: AtomicBool::new(true),
+            settings: Mutex::new(Settings::load()),
+            settings_path: Mutex::new(Settings::path()),
+            pending_ramps: Mutex::new(Vec::new()),
+            ramps: Mutex::new(Vec::new()),
+            cue: Mutex::new(None),
+            scenes: Mutex::new(std::collections::BTreeMap::new()),
+            tutorial: Mutex::new(crate::tutorial::load_progress()),
+            crowd: Mutex::new(crate::crowd::Crowd::default()),
+            critic: Mutex::new(Critic::default()),
+            flash_guard: Mutex::new(crate::stage::FlashGuard::new(3.0)),
+            custom_shader: Mutex::new(CustomShader::load()),
+        })
+    }
+
+    pub fn meters(&self) -> Arc<Meters> {
+        self.meters
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_else(|e| e.into_inner().clone())
+    }
+
+    pub fn queue_patch(&self, p: Patch) {
+        if let Ok(mut g) = self.pending.lock() {
+            *g = Some(p);
+        }
+    }
+
+    /// Queues a patch for the next bar line: `at` is a bar number.
+    pub fn cue_patch(&self, p: Patch, at: f64) {
+        if let Ok(mut g) = self.cue.lock() {
+            *g = Some((p, at));
+        }
+    }
+
+    /// Schedules parameter ramps; they survive patch swaps and apply by track
+    /// name, so a reordered patch still sweeps the right track.
+    pub fn queue_ramps(&self, ramps: Vec<Ramp>) {
+        if ramps.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.pending_ramps.lock() {
+            g.extend(ramps);
+        }
+    }
+
+    pub fn current_ramps(&self) -> Vec<Ramp> {
+        self.ramps
+            .lock()
+            .map(|r| r.clone())
+            .unwrap_or_else(|e| e.into_inner().clone())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Trigger {
+    track: usize,
+    deg: i32,
+    accent: f32,
+    delay_s: f32,
+}
+
+#[derive(Debug, Clone)]
+struct TrackRt {
+    name: String,
+    step_beats: f64,
+    step: usize,
+    base_time: f64,
+    last_deg: i32,
+    /// Last frequency this track played, for `glide`.
+    last_hz: f32,
+}
+
+#[derive(Debug, Clone)]
+struct Voice {
+    active: bool,
+    track: usize,
+    drum: Option<Drum>,
+    wave: Wave,
+    unison: u32,
+    detune: f32,
+    fm_ratio: f32,
+    fm_index: f32,
+    phases: [f32; 8],
+    freq: f32,
+    amp: f32,
+    pan: f32,
+    env: Adsr,
+    filt: Svf,
+    hp: Onepole,
+    cut: f32,
+    res: f32,
+    fenv: f32,
+    drive: f32,
+    lfo_hz: f32,
+    lfo_depth: f32,
+    lfo_cut: f32,
+    lfo_phase: f32,
+    /// Drum voices skip the filter unless the track asked for one.
+    cut_set: bool,
+    /// Portamento: where the pitch came from, and how far along it is.
+    glide_from: f32,
+    glide_dur: f32,
+    glide_t: f32,
+    /// A sample voice: the buffer, the read position, and the step per output frame.
+    sample: Option<std::sync::Arc<crate::sample::Sample>>,
+    pos: f64,
+    step: f64,
+    looped: bool,
+    send_delay: f32,
+    send_rev: f32,
+    rng: Rng,
+    t: f32,
+    delay: f32,
+    len: f32,
+    gate_done: bool,
+}
+
+impl Voice {
+    fn silent(track: usize) -> Self {
+        Self {
+            active: false,
+            track,
+            drum: None,
+            wave: Wave::Saw,
+            unison: 1,
+            detune: 0.0,
+            fm_ratio: 2.0,
+            fm_index: 0.0,
+            phases: [0.0; 8],
+            freq: 110.0,
+            amp: 0.0,
+            pan: 0.0,
+            env: Adsr::new(0.005, 0.2, 0.5, 0.2),
+            filt: Svf::default(),
+            hp: Onepole::default(),
+            cut: 2000.0,
+            res: 0.2,
+            fenv: 0.0,
+            drive: 0.0,
+            lfo_hz: 0.0,
+            lfo_depth: 0.0,
+            lfo_cut: 0.0,
+            lfo_phase: 0.0,
+            cut_set: false,
+            glide_from: 0.0,
+            glide_dur: 0.0,
+            glide_t: 0.0,
+            sample: None,
+            pos: 0.0,
+            step: 1.0,
+            looped: false,
+            send_delay: 0.0,
+            send_rev: 0.0,
+            rng: Rng::new(1),
+            t: 0.0,
+            delay: 0.0,
+            len: 0.2,
+            gate_done: false,
+        }
+    }
+
+    #[inline]
+    fn render(&mut self, sr: f32) -> f32 {
+        if self.delay > 0.0 {
+            self.delay -= 1.0 / sr;
+            return 0.0;
+        }
+        self.t += 1.0 / sr;
+        // Modulation comes before the drum branch so a filtered break can use
+        // it too. Pitch and filter: the siren, the wobble, the wah.
+        let mut wob = 0.0;
+        let mut wcut = 0.0;
+        if self.lfo_depth != 0.0 || self.lfo_cut != 0.0 {
+            let s = (self.lfo_phase * TAU).sin();
+            wob = s * self.lfo_depth;
+            wcut = s * self.lfo_cut;
+            if self.lfo_hz > 0.0 {
+                self.lfo_phase += self.lfo_hz / sr;
+                if self.lfo_phase >= 1.0 {
+                    self.lfo_phase -= 1.0;
+                }
+            }
+        }
+        if let Some(smp) = self.sample.clone() {
+            let len = smp.data.len();
+            if len == 0 {
+                self.active = false;
+                return 0.0;
+            }
+            if self.pos >= len as f64 {
+                if self.looped {
+                    self.pos %= len as f64;
+                } else {
+                    self.active = false;
+                    return 0.0;
+                }
+            }
+            let i = self.pos as usize % len;
+            let j = (i + 1) % len;
+            let frac = (self.pos - self.pos.floor()) as f32;
+            let v = smp.data[i] * (1.0 - frac) + smp.data[j] * frac;
+            self.pos += self.step;
+            return v;
+        }
+        if let Some(d) = self.drum {
+            let s = self.drum_sample(d, sr);
+            if !self.cut_set {
+                return s;
+            }
+            // Only drum tracks that set `cutoff` are filtered: a lowpass on a
+            // break is the oldest intro device there is, and everything else
+            // keeps its raw transient.
+            let cutoff = (self.cut * 2.0f32.powf(wcut)).clamp(25.0, 19000.0);
+            let (lp, _, _) = self.filt.process(s, cutoff, self.res, sr);
+            return lp;
+        }
+        if !self.gate_done && self.t >= self.len {
+            self.env.gate_off();
+            self.gate_done = true;
+        }
+        if self.gate_done && self.env.is_idle() {
+            self.active = false;
+            return 0.0;
+        }
+        let e = self.env.process(sr);
+        if e <= 0.0 && self.gate_done {
+            self.active = false;
+            return 0.0;
+        }
+
+        let n = self.unison.clamp(1, 8) as usize;
+        let mut acc = 0.0f32;
+        // Portamento: the pitch starts at the previous note and slides here.
+        let mut target = self.freq;
+        if self.glide_dur > 0.0 && self.glide_from > 0.0 && self.glide_t < self.glide_dur {
+            let t = (self.glide_t / self.glide_dur).clamp(0.0, 1.0);
+            target = self.glide_from * (self.freq / self.glide_from).powf(t);
+            self.glide_t += 1.0 / sr;
+        }
+        for i in 0..n {
+            let spread = if n == 1 {
+                0.0
+            } else {
+                self.detune * (i as f32 / (n - 1) as f32 - 0.5) * 2.0
+            };
+            let f = target * midi_pitch(spread + wob);
+            let dt = (f / sr).clamp(0.0, 0.49);
+            let mut ph = self.phases[i] + dt;
+            if ph >= 1.0 {
+                ph -= 1.0;
+            }
+            self.phases[i] = ph;
+            let v = match self.wave {
+                Wave::Fm => {
+                    let m = (ph * TAU * self.fm_ratio).sin();
+                    (ph * TAU + self.fm_index * m * e).sin()
+                }
+                Wave::Noise => self.rng.bipolar(),
+                w => crate::dsp::osc_sample(w, ph, dt),
+            };
+            acc += v;
+        }
+        acc /= n as f32;
+
+        let cutoff = (self.cut * 2.0f32.powf(self.fenv * e + wcut)).clamp(25.0, 19000.0);
+        let (lp, bp, hp) = self.filt.process(acc, cutoff, self.res, sr);
+        let shaped = match self.wave {
+            Wave::Noise => hp,
+            Wave::Square | Wave::Saw | Wave::Supersaw => lp,
+            _ => lp,
+        };
+        let _ = bp;
+        crate::dsp::saturate(shaped, self.drive) * e * self.amp
+    }
+
+    #[inline]
+    fn drum_sample(&mut self, d: Drum, sr: f32) -> f32 {
+        let t = self.t;
+        let pitch = (self.freq / 55.0).clamp(0.25, 8.0);
+        let noise = self.rng.bipolar();
+        let out = match d {
+            Drum::Kick => {
+                let f = 48.0 * pitch + 150.0 * pitch * (-t * 34.0).exp();
+                let mut ph = self.phases[0] + f / sr;
+                if ph >= 1.0 {
+                    ph -= 1.0;
+                }
+                self.phases[0] = ph;
+                let body = (ph * TAU).sin() * (-t / 0.26).exp();
+                let click = noise * (-t * 420.0).exp() * 0.35;
+                if t > 1.2 {
+                    self.active = false;
+                }
+                crate::dsp::saturate(body + click, 0.5 + self.drive) * self.amp * 0.85
+            }
+            Drum::Snare => {
+                let tone = (self.phases[0] * TAU).sin() * (-t / 0.11).exp() * 0.35;
+                let ph = self.phases[0] + 185.0 * pitch / sr;
+                self.phases[0] = if ph >= 1.0 { ph - 1.0 } else { ph };
+                let (_, bp, _) = self.filt.process(noise, 1900.0, 0.55, sr);
+                let n = bp * (-t / 0.16).exp() * 1.6;
+                if t > 1.0 {
+                    self.active = false;
+                }
+                crate::dsp::saturate(tone + n, 0.2 + self.drive) * self.amp
+            }
+            Drum::Hat => {
+                let hp = self.hp.hp(noise, 7200.0, sr) * (-t / 0.045).exp();
+                if t > 0.4 {
+                    self.active = false;
+                }
+                hp * self.amp * 1.1
+            }
+            Drum::OpenHat => {
+                let hp = self.hp.hp(noise, 6800.0, sr) * (-t / 0.3).exp();
+                if t > 1.2 {
+                    self.active = false;
+                }
+                hp * self.amp * 0.6
+            }
+            Drum::Clap => {
+                let burst = if t < 0.004 {
+                    1.0
+                } else if t < 0.012 {
+                    0.35
+                } else if t < 0.021 {
+                    0.9
+                } else {
+                    (-(t - 0.021) / 0.16).exp() * 0.7
+                };
+                let (_, bp, _) = self.filt.process(noise, 1250.0, 0.75, sr);
+                if t > 0.9 {
+                    self.active = false;
+                }
+                bp * burst * 2.0 * self.amp
+            }
+            Drum::Tom => {
+                let f = 85.0 * pitch + 70.0 * pitch * (-t * 12.0).exp();
+                let mut ph = self.phases[0] + f / sr;
+                if ph >= 1.0 {
+                    ph -= 1.0;
+                }
+                self.phases[0] = ph;
+                if t > 1.0 {
+                    self.active = false;
+                }
+                (ph * TAU).sin() * (-t / 0.24).exp() * self.amp
+            }
+            Drum::Rim => {
+                let tone = (self.phases[0] * TAU).sin() * (-t / 0.012).exp() * 0.5;
+                let mut ph = self.phases[0] + 880.0 * pitch / sr;
+                if ph >= 1.0 {
+                    ph -= 1.0;
+                }
+                self.phases[0] = ph;
+                let n = self.hp.hp(noise, 2500.0, sr) * (-t * 260.0).exp() * 0.8;
+                if t > 0.2 {
+                    self.active = false;
+                }
+                (tone + n) * self.amp
+            }
+            Drum::Sub => {
+                let f = self.freq;
+                let mut ph = self.phases[0] + f / sr;
+                if ph >= 1.0 {
+                    ph -= 1.0;
+                }
+                self.phases[0] = ph;
+                if t > self.len.max(0.6) + 0.5 {
+                    self.active = false;
+                }
+                crate::dsp::saturate((ph * TAU).sin(), 0.3)
+                    * (-t / self.len.max(0.4)).exp()
+                    * self.amp
+            }
+            Drum::Crash => {
+                let hp = self.hp.hp(noise, 4200.0, sr) * (-t / 1.4).exp();
+                if t > 3.0 {
+                    self.active = false;
+                }
+                hp * self.amp * 0.45
+            }
+            Drum::Zap => {
+                let f = 180.0 + 2400.0 * pitch * (-t * 7.0).exp();
+                let mut ph = self.phases[0] + f / sr;
+                if ph >= 1.0 {
+                    ph -= 1.0;
+                }
+                self.phases[0] = ph;
+                if t > 0.8 {
+                    self.active = false;
+                }
+                crate::dsp::saturate(2.0 * ph - 1.0, 0.6) * (-t / 0.32).exp() * self.amp
+            }
+        };
+        out
+    }
+}
+
+pub struct Engine {
+    pub sr: f32,
+    patch: Patch,
+    shared: Arc<Shared>,
+    meters: Arc<Meters>,
+    voices: Vec<Voice>,
+    track_rt: Vec<TrackRt>,
+    clock: f64,
+    time: f64,
+    rng: Rng,
+    delay: Delay,
+    reverb: Reverb,
+    trig_buf: Vec<Trigger>,
+    amp_acc: Vec<f32>,
+    meter_amp: Vec<f32>,
+    hit_flag: Vec<f32>,
+    meter_phase: u32,
+    seq_guard: u32,
+    dc_l: Onepole,
+    dc_r: Onepole,
+    /// Number of voices started since the engine booted (telemetry + tests).
+    pub voices_started: u64,
+    /// Beat-timed parameter automation, kept across patch swaps.
+    ramps: Vec<Ramp>,
+    /// Per-track fader multipliers, recomputed from gain ramps every block.
+    track_faders: Vec<f32>,
+    /// 0/1 smoothing for the written arrangement, so a mute has no click.
+    arrange_gain: Vec<f32>,
+    /// Per-track sidechain depth, read from the patch each block.
+    track_duck: Vec<f32>,
+    /// Envelope of the last kick hit: drives the sidechain.
+    kick_env: f32,
+    kick_coef: f32,
+    // Master bus: two shelves, glue, and a lookahead limiter.
+    eq_lo_l: Onepole,
+    eq_lo_r: Onepole,
+    eq_hi_l: Onepole,
+    eq_hi_r: Onepole,
+    comp_gain: f32,
+    lim_gain: f32,
+    look_l: Vec<f32>,
+    look_r: Vec<f32>,
+    look_pos: usize,
+}
+
+impl Engine {
+    pub fn new(patch: Patch, sr: f32, shared: Arc<Shared>) -> Self {
+        let meters = shared.meters();
+        let n = patch.tracks.len();
+        let mut track_rt = Vec::with_capacity(n);
+        for t in &patch.tracks {
+            track_rt.push(TrackRt {
+                name: t.name.clone(),
+                step_beats: t.step_beats.max(1e-4),
+                step: 0,
+                base_time: 0.0,
+                last_deg: 0,
+                last_hz: 0.0,
+            });
+        }
+        let seed = patch.seed as u32 ^ 0x51ED_2701;
+        let ramps = automation_ramps(&patch);
+        let e = Self {
+            sr,
+            patch,
+            shared,
+            meters,
+            voices: (0..MAX_VOICES)
+                .map(|i| Voice::silent(i % n.max(1)))
+                .collect(),
+            track_rt,
+            clock: 0.0,
+            time: 0.0,
+            rng: Rng::new(seed),
+            delay: Delay::new(sr, 1.5),
+            reverb: Reverb::new(sr),
+            trig_buf: Vec::with_capacity(32),
+            amp_acc: vec![0.0; n.max(1)],
+            meter_amp: vec![0.0; n.max(1)],
+            hit_flag: vec![0.0; n.max(1)],
+            meter_phase: 0,
+            seq_guard: 0,
+            dc_l: Onepole::default(),
+            dc_r: Onepole::default(),
+            voices_started: 0,
+            ramps,
+            track_faders: vec![1.0; n.max(1)],
+            arrange_gain: vec![1.0; n.max(1)],
+            track_duck: vec![0.0; n.max(1)],
+            kick_env: 0.0,
+            kick_coef: (-1.0 / (sr * 0.09)).exp(),
+            eq_lo_l: Onepole::default(),
+            eq_lo_r: Onepole::default(),
+            eq_hi_l: Onepole::default(),
+            eq_hi_r: Onepole::default(),
+            comp_gain: 1.0,
+            lim_gain: 1.0,
+            look_l: vec![0.0; (sr as usize / 200).max(8)],
+            look_r: vec![0.0; (sr as usize / 200).max(8)],
+            look_pos: 0,
+        };
+        e.publish_meta();
+        e
+    }
+
+    pub fn meters(&self) -> Arc<Meters> {
+        self.meters.clone()
+    }
+
+    pub fn patch(&self) -> &Patch {
+        &self.patch
+    }
+
+    pub fn position(&self) -> (f32, f32, f32) {
+        (self.meters.bar(), self.meters.beat(), self.time as f32)
+    }
+
+    /// Renders one stereo frame.
+    pub fn next_stereo(&mut self) -> (f32, f32) {
+        self.next_stereo_into(None)
+    }
+
+    /// Same frame, but also reporting each track's contribution, for stems.
+    pub fn next_stereo_collect(&mut self, stems: &mut Vec<(usize, f32, f32)>) -> (f32, f32) {
+        stems.clear();
+        self.next_stereo_into(Some(stems))
+    }
+
+    fn next_stereo_into(&mut self, mut stems: Option<&mut Vec<(usize, f32, f32)>>) -> (f32, f32) {
+        let pending = self
+            .shared
+            .pending
+            .try_lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(p) = pending {
+            self.adopt(p);
+        }
+        // Cued changes land on the bar line, not whenever the message arrived.
+        let bar = self.clock / 4.0;
+        let due = self.shared.cue.try_lock().ok().and_then(|mut g| {
+            let ready = g.as_ref().map(|(_, at)| bar >= *at).unwrap_or(false);
+            if ready { g.take() } else { None }
+        });
+        if let Some((p, _)) = due {
+            self.adopt(p);
+        }
+        if self.shared.hush.swap(false, Ordering::Relaxed) {
+            self.hush();
+        }
+        self.accept_ramps();
+        // The sidechain envelope decays every sample; kicks re-arm it.
+        self.kick_env *= self.kick_coef;
+        if self.meter_phase == 0 {
+            self.update_faders();
+        }
+
+        let spb = 60.0 / self.patch.bpm;
+        let dt = 1.0 / (self.sr as f64 * spb);
+        self.clock += dt;
+        self.time += 1.0 / self.sr as f64;
+
+        self.schedule(spb);
+        self.seq_guard = 0;
+
+        let n_tracks = self.patch.tracks.len();
+        let mut l = 0.0f32;
+        let mut r = 0.0f32;
+        let mut send_d = 0.0f32;
+        let mut send_r = 0.0f32;
+        for i in 0..self.voices.len() {
+            if !self.voices[i].active {
+                continue;
+            }
+            let s = self.voices[i].render(self.sr);
+            if !s.is_finite() {
+                self.voices[i].active = false;
+                continue;
+            }
+            let v = &self.voices[i];
+            let ti = v.track.min(n_tracks.saturating_sub(1));
+            let duck = 1.0 - self.track_duck.get(ti).copied().unwrap_or(0.0) * self.kick_env;
+            let s = s
+                * self.track_faders.get(ti).copied().unwrap_or(1.0)
+                * self.arrange_gain.get(ti).copied().unwrap_or(1.0)
+                * duck.clamp(0.0, 1.0);
+            let pan = v.pan.clamp(-1.0, 1.0);
+            let angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            let sl = s * angle.cos();
+            let sr = s * angle.sin();
+            if let Some(list) = stems.as_mut() {
+                list.push((ti, sl, sr));
+            }
+            l += sl;
+            r += sr;
+            send_d += s * v.send_delay;
+            send_r += s * v.send_rev;
+            if ti < self.amp_acc.len() {
+                self.amp_acc[ti] += s.abs();
+            }
+        }
+
+        // Buses.
+        let delay_time = (0.1875 * spb) as f32;
+        let (dl, dr) = self
+            .delay
+            .process(send_d * 0.6, send_d * 0.6, delay_time, 0.45, self.sr);
+        l += dl * 0.5;
+        r += dr * 0.5;
+        let (rl, rr) = self.reverb.process(send_r * 0.5, send_r * 0.5);
+        l += rl;
+        r += rr;
+
+        let muted = self.shared.muted.load(Ordering::Relaxed);
+        let mut master = self.patch.master as f32;
+        for r in &self.ramps {
+            if r.param == Param::Master && r.track.is_none() && r.is_active(self.clock) {
+                master = r.value_at(self.clock);
+            }
+        }
+        // 0.5 keeps summed voices out of the limiter; master is the user's fader.
+        let master = if muted { 0.0 } else { master * 0.55 };
+        // A silenced engine should look silent on the meters too.
+        if muted {
+            for a in self.amp_acc.iter_mut() {
+                *a = 0.0;
+            }
+        }
+        let (l, r) = self.master_stage(l, r, master);
+
+        self.meter_phase += 1;
+        if self.meter_phase >= 64 {
+            self.meter_phase = 0;
+            self.publish_levels();
+        }
+        (l, r)
+    }
+
+    /// Master bus: gain, two shelves, DC block, glue compression, and a
+    /// lookahead limiter. The limiter is what makes the output safe to hand to
+    /// anyone: peaks are held at `ceiling` instead of being squashed by tanh.
+    fn master_stage(&mut self, l: f32, r: f32, master: f32) -> (f32, f32) {
+        let mut l = l * master;
+        let mut r = r * master;
+        let sr = self.sr;
+
+        // Shelves: split with one-pole high-passes, then recombine.
+        let lo_k = 10f32.powf(self.patch.eq_low / 20.0) - 1.0;
+        let hi_k = 10f32.powf(self.patch.eq_high / 20.0) - 1.0;
+        if lo_k.abs() > 1e-4 || hi_k.abs() > 1e-4 {
+            for (x, lo, hi) in [
+                (&mut l, &mut self.eq_lo_l, &mut self.eq_hi_l),
+                (&mut r, &mut self.eq_lo_r, &mut self.eq_hi_r),
+            ] {
+                let low = *x - lo.hp(*x, 120.0, sr);
+                let high = hi.hp(*x, 8000.0, sr);
+                *x += low * lo_k + high * hi_k;
+            }
+        }
+
+        // DC before the detector, or a tiny offset moves the whole compressor.
+        l = self.dc_l.hp(l, 18.0, sr);
+        r = self.dc_r.hp(r, 18.0, sr);
+
+        let glue = self.patch.glue.clamp(0.0, 1.0);
+        if glue > 0.001 {
+            let det = l.abs().max(r.abs());
+            let thr = 0.18; // ≈ -15 dBFS
+            let target = if det > thr { (thr / det).sqrt() } else { 1.0 };
+            let atk = (-1.0 / (sr * 0.008)).exp();
+            let rel = (-1.0 / (sr * 0.15)).exp();
+            let coef = if target < self.comp_gain { atk } else { rel };
+            self.comp_gain = target + (self.comp_gain - target) * coef;
+            let g = 1.0 - glue * (1.0 - self.comp_gain);
+            let makeup = 1.0 + glue * 0.35;
+            l *= g * makeup;
+            r *= g * makeup;
+        }
+
+        let ceil = self.patch.ceiling.clamp(0.5, 1.0);
+        let peak = l.abs().max(r.abs());
+        if peak > ceil {
+            self.lim_gain = self.lim_gain.min(ceil / peak);
+        } else {
+            self.lim_gain += (1.0 - self.lim_gain) * (-1.0 / (sr * 0.06)).exp();
+        }
+        let n = self.look_l.len();
+        if n > 0 {
+            let dl = self.look_l[self.look_pos];
+            let dr = self.look_r[self.look_pos];
+            self.look_l[self.look_pos] = l;
+            self.look_r[self.look_pos] = r;
+            self.look_pos = (self.look_pos + 1) % n;
+            l = dl * self.lim_gain;
+            r = dr * self.lim_gain;
+        }
+        (l.clamp(-ceil, ceil), r.clamp(-ceil, ceil))
+    }
+
+    fn schedule(&mut self, spb: f64) {
+        let n_tracks = self.patch.tracks.len().min(self.track_rt.len());
+        for ti in 0..n_tracks {
+            let trk = &self.patch.tracks[ti];
+            let swing = trk.swing.unwrap_or(self.patch.swing);
+            let step_beats = trk.step_beats.max(1e-4);
+            // A written arrangement can ask for a different rhythm in this bar.
+            let sel = self
+                .patch
+                .variant_at(&trk.name, self.clock / 4.0)
+                .map(|v| v.saturating_sub(1));
+            let cycle = trk.variant_len(sel).max(1);
+            let chance = trk.chance;
+            let humanize = trk.humanize;
+            self.trig_buf.clear();
+            for _ in 0..128 {
+                let rt = &mut self.track_rt[ti];
+                if rt.step >= cycle {
+                    rt.step = 0;
+                    rt.base_time += cycle as f64 * step_beats;
+                }
+                let idx = rt.step;
+                let swing_off = if idx % 2 == 1 {
+                    (swing - 0.5) * 2.0 * step_beats
+                } else {
+                    0.0
+                };
+                let when = rt.base_time + idx as f64 * step_beats + swing_off;
+                if when > self.clock {
+                    break;
+                }
+                let step = trk.variant_step(sel, idx);
+                let note = trk.variant_note(sel, idx);
+                rt.step += 1;
+                if !step.on {
+                    continue;
+                }
+                if chance < 1.0 && self.rng.unipolar() > chance {
+                    continue;
+                }
+                let deg = match note {
+                    NoteStep::Deg(d) => {
+                        rt.last_deg = d;
+                        d
+                    }
+                    NoteStep::Hold => rt.last_deg,
+                    NoteStep::Rest => {
+                        if trk.params.drum.is_none() {
+                            continue;
+                        } else {
+                            0
+                        }
+                    }
+                };
+                let jitter = if humanize > 0.0 {
+                    (self.rng.bipolar() * humanize / 1000.0).clamp(-0.05, 0.05)
+                } else {
+                    0.0
+                };
+                let vel = if trk.vel.is_empty() {
+                    1.0
+                } else {
+                    trk.vel[idx % trk.vel.len()]
+                };
+                self.trig_buf.push(Trigger {
+                    track: ti,
+                    deg,
+                    accent: step.accent * vel,
+                    delay_s: jitter,
+                });
+                if ti < self.hit_flag.len() {
+                    self.hit_flag[ti] = 1.0;
+                }
+            }
+            for k in 0..self.trig_buf.len() {
+                let tr = self.trig_buf[k];
+                self.spawn(tr, spb);
+            }
+        }
+        self.seq_guard = self.seq_guard.saturating_add(1);
+    }
+
+    fn spawn(&mut self, tr: Trigger, spb: f64) {
+        let n_tracks = self.patch.tracks.len();
+        if n_tracks == 0 {
+            return;
+        }
+        let ti = tr.track.min(n_tracks - 1);
+        let trk = &self.patch.tracks[ti];
+        let p = &trk.params;
+        let scale = self.patch.scale;
+        let root = self.patch.root_hz as f32;
+
+        let mut ivs = [0i32; 8];
+        let niv = if trk.chord.is_empty() {
+            ivs[0] = 0;
+            1
+        } else {
+            let mut n = 0;
+            for (k, iv) in trk.chord.iter().take(8).enumerate() {
+                ivs[k] = *iv;
+                n = k + 1;
+            }
+            n
+        };
+
+        let len_beats = p.len.unwrap_or(trk.step_beats * 0.9);
+        let glide_from = if p.glide > 0.0 {
+            self.track_rt.get(ti).map(|r| r.last_hz).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let mut last_hz = 0.0;
+        if p.drum == Some(Drum::Kick) && self.kick_env < 1.0 {
+            // The sidechain key: every kick re-arms the duck envelope.
+            self.kick_env = 1.0;
+        }
+
+        for k in 0..niv {
+            let vidx = self.pick_voice();
+            let drum = p.drum;
+            let semis = if drum.is_some() {
+                p.pitch
+            } else {
+                scale.semitone(tr.deg) as f32 + ivs[k] as f32 + p.pitch
+            };
+            let freq = (root * midi_pitch(semis)).clamp(8.0, 18000.0);
+            let seed = self.rng.next_u32() | 1;
+            let phases: [f32; 8] = std::array::from_fn(|_| self.rng.unipolar());
+            let v = &mut self.voices[vidx];
+            v.active = true;
+            self.voices_started += 1;
+            v.track = ti;
+            v.drum = drum;
+            v.wave = p.wave;
+            v.unison = p.unison;
+            v.detune = p.detune;
+            v.fm_ratio = p.fm_ratio;
+            v.fm_index = p.fm_index;
+            v.phases = phases;
+            v.freq = freq;
+            // Velocity only: the track's gain is applied on the mix bus, from
+            // the patch or a live ramp, so held notes follow fades exactly.
+            v.amp = tr.accent;
+            v.pan = p.pan;
+            v.cut = p.cutoff;
+            v.res = p.res;
+            v.fenv = p.fenv;
+            v.drive = p.drive;
+            v.lfo_hz = p.lfo;
+            v.lfo_depth = p.lfo_depth;
+            v.lfo_cut = p.lfo_cut;
+            v.lfo_phase = self.rng.unipolar();
+            v.cut_set = p.cut_set;
+            v.sample = p.sample.clone();
+            v.looped = p.loop_sample;
+            v.pos = 0.0;
+            v.step = p
+                .sample
+                .as_ref()
+                .map(|s| (s.rate / self.sr) as f64 * midi_pitch(semis) as f64)
+                .unwrap_or(1.0);
+            v.glide_from = glide_from;
+            v.glide_dur = p.glide;
+            v.glide_t = 0.0;
+            last_hz = freq;
+            v.send_delay = p.send_delay;
+            v.send_rev = p.send_rev;
+            v.env = Adsr::new(p.attack, p.decay, p.sustain, p.release);
+            v.env.gate_on();
+            v.filt = Svf::default();
+            v.hp = Onepole::default();
+            v.rng = Rng::new(seed);
+            v.t = 0.0;
+            v.delay = tr.delay_s;
+            v.len = (len_beats * spb) as f32;
+            v.gate_done = false;
+
+            // Automation wins over the patch for the life of a ramp.
+            for r in &self.ramps {
+                // A ramp with no track name targets every track (that is how
+                // `automate` writes a global move).
+                if !r.is_active(self.clock)
+                    || !(r.track.is_none() || r.track.as_deref() == Some(trk.name.as_str()))
+                {
+                    continue;
+                }
+                let val = r.value_at(self.clock);
+                match r.param {
+                    // Gains are mix-time faders (see `update_faders`), so a
+                    // fade stays smooth even on a note held across it.
+                    Param::Gain => {}
+                    Param::Cutoff => v.cut = val,
+                    Param::Res => v.res = val.clamp(0.0, 1.0),
+                    Param::Pan => v.pan = val.clamp(-1.0, 1.0),
+                    Param::Fenv => v.fenv = val,
+                    Param::SendDelay => v.send_delay = val.clamp(0.0, 1.0),
+                    Param::SendRev => v.send_rev = val.clamp(0.0, 1.0),
+                    Param::Master => {}
+                }
+            }
+        }
+        if last_hz > 0.0 {
+            if let Some(rt) = self.track_rt.get_mut(ti) {
+                rt.last_hz = last_hz;
+            }
+        }
+    }
+
+    /// Pulls in ramps scheduled by the agent and forgets finished ones.
+    fn accept_ramps(&mut self) {
+        let incoming = self
+            .shared
+            .pending_ramps
+            .try_lock()
+            .ok()
+            .map(|mut g| std::mem::take(&mut *g));
+        if let Some(list) = incoming {
+            for r in list {
+                // Only overlapping ramps are superseded: a newer sweep wins,
+                // but a sequence of abutting ramps (fade out, hold, fade in)
+                // survives intact.
+                self.ramps.retain(|old| {
+                    !(old.track == r.track
+                        && old.param == r.param
+                        && old.start < r.end
+                        && r.start < old.end)
+                });
+                self.ramps.push(r);
+            }
+            if let Ok(mut g) = self.shared.ramps.lock() {
+                *g = self.ramps.clone();
+            }
+        }
+        self.ramps.retain(|r| r.end >= self.clock - 2.0);
+    }
+
+    /// Track gain lives on the mix bus: either the patch's value or a live
+    /// ramp, whichever is active. That makes fades continuous and independent
+    /// of when a voice happened to start.
+    fn update_faders(&mut self) {
+        // These are per-track and the patch can grow at any time (a cue, the
+        // agent, the critic's fill). Size every one of them before indexing:
+        // an unchecked index here panics inside the audio callback, and a
+        // panic there aborts the process.
+        let n = self.patch.tracks.len();
+        if self.track_faders.len() != n {
+            self.track_faders.resize(n, 1.0);
+        }
+        if self.track_duck.len() != n {
+            self.track_duck.resize(n, 0.0);
+        }
+        if self.arrange_gain.len() != n {
+            self.arrange_gain.resize(n, 1.0);
+        }
+        for i in 0..n {
+            let name = self.patch.tracks[i].name.as_str();
+            let mut g = self.patch.tracks[i].params.gain;
+            for r in &self.ramps {
+                if r.param == Param::Gain
+                    && (r.track.is_none() || r.track.as_deref() == Some(name))
+                    && r.is_active(self.clock)
+                {
+                    g = r.value_at(self.clock);
+                }
+            }
+            self.track_faders[i] = g.clamp(0.0, 4.0);
+            self.track_duck[i] = self.patch.tracks[i].params.duck.clamp(0.0, 1.0);
+
+            // Written arrangement: on or off, smoothed over ~40 ms.
+            let target = if self.patch.arranged(name, self.clock / 4.0) {
+                1.0
+            } else {
+                0.0
+            };
+            self.arrange_gain[i] += (target - self.arrange_gain[i]) * 0.03;
+            if self.arrange_gain[i] < 0.0005 && target == 0.0 {
+                self.arrange_gain[i] = 0.0;
+            }
+        }
+    }
+
+    fn pick_voice(&self) -> usize {
+        if let Some(i) = self.voices.iter().position(|v| !v.active) {
+            return i;
+        }
+        let mut best = 0;
+        let mut best_level = f32::MAX;
+        for (i, v) in self.voices.iter().enumerate() {
+            if v.env.level < best_level {
+                best_level = v.env.level;
+                best = i;
+            }
+        }
+        best
+    }
+
+    /// Swaps in a new patch without restarting the music. Each track keeps its
+    /// place in the bar and in its own pattern: restarting every track on the
+    /// same step sounds like the whole band flamming on the downbeat, and
+    /// resetting the step index jumps the melody's position in the phrase.
+    fn adopt(&mut self, patch: Patch) {
+        let mut rt = Vec::with_capacity(patch.tracks.len());
+        for t in patch.tracks.iter() {
+            let s = t.step_beats.max(1e-4);
+            let cycle = t.len_steps().max(1);
+            let old = self.track_rt.iter().find(|r| r.name == t.name);
+            // Absolute time of the step this track would fire next.
+            let next = old
+                .map(|r| r.base_time + r.step as f64 * r.step_beats)
+                .unwrap_or(self.clock)
+                .max(self.clock);
+            // Snap that moment to the (possibly new) step grid, then express it
+            // as base + step so the scheduler fires it exactly once.
+            let k = (next / s - 1e-6).ceil() as i64;
+            let step = k.rem_euclid(cycle as i64) as usize;
+            rt.push(TrackRt {
+                name: t.name.clone(),
+                step_beats: s,
+                step,
+                base_time: (k - step as i64) as f64 * s,
+                last_deg: old.map(|r| r.last_deg).unwrap_or(0),
+                last_hz: old.map(|r| r.last_hz).unwrap_or(0.0),
+            });
+        }
+        self.track_rt = rt;
+        let names: Vec<String> = patch.tracks.iter().map(|t| t.name.clone()).collect();
+        let n = names.len().max(1);
+        self.amp_acc = vec![0.0; n];
+        self.meter_amp = vec![0.0; n];
+        self.hit_flag = vec![0.0; n];
+        let meters = Arc::new(Meters::new(names));
+        self.arrange_gain = vec![1.0; n];
+        self.track_faders = vec![1.0; n];
+        self.track_duck = vec![0.0; n];
+        if let Ok(mut g) = self.shared.meters.lock() {
+            *g = meters.clone();
+        }
+        self.meters = meters;
+        // A new song brings its own moves; old ones would be absolute beats
+        // from another arrangement.
+        self.ramps = automation_ramps(&patch);
+        // Keep the shared view in step: the UI and the cue/scene logic read it.
+        if let Ok(mut slot) = self.shared.patch.lock() {
+            *slot = Some(patch.clone());
+        }
+        self.patch = patch;
+        self.shared.swaps.fetch_add(1, Ordering::Relaxed);
+        self.publish_meta();
+    }
+
+    fn publish_meta(&self) {
+        let bar = (self.clock / 4.0) as f32;
+        let beat = (self.clock % 4.0) as f32;
+        Meters::set_f32(&self.meters.bar, bar);
+        Meters::set_f32(&self.meters.beat, beat);
+        Meters::set_f32(&self.meters.time, self.time as f32);
+        Meters::set_f32(&self.meters.bpm, self.patch.bpm as f32);
+    }
+
+    fn publish_levels(&mut self) {
+        for i in 0..self.amp_acc.len().min(self.meters.amps.len()) {
+            let raw = (self.amp_acc[i] / 64.0).min(1.5);
+            self.meter_amp[i] = self.meter_amp[i] * 0.82 + raw * 0.18;
+            Meters::set_f32(&self.meters.amps[i], self.meter_amp[i]);
+            self.amp_acc[i] = 0.0;
+            // Hits decay here, on the audio thread, so they glow for ~90 ms
+            // even when no visual client is connected.
+            let prev = Meters::get_f32(&self.meters.hits[i]);
+            let hit = self.hit_flag[i];
+            Meters::set_f32(&self.meters.hits[i], (prev * 0.984).max(hit));
+            self.hit_flag[i] = 0.0;
+        }
+        self.publish_meta();
+    }
+
+    pub fn hush(&mut self) {
+        for v in &mut self.voices {
+            v.active = false;
+        }
+    }
+}
+
+/// Turns a patch's `automate` lines into absolute, beat-timed ramps.
+pub fn automation_ramps(p: &crate::patch::Patch) -> Vec<Ramp> {
+    p.automation
+        .iter()
+        .map(|a| {
+            Ramp::new(
+                a.track.as_deref(),
+                a.param,
+                a.from,
+                a.to,
+                a.start * 4.0,
+                a.end * 4.0,
+            )
+        })
+        .collect()
+}
+
+/// Renders a patch to interleaved stereo samples, offline and deterministically.
+pub fn render_offline(patch: Patch, seconds: f64, sr: f32) -> (Vec<f32>, Arc<Meters>) {
+    let shared = Shared::new(&patch);
+    let mut engine = Engine::new(patch, sr, shared.clone());
+    let frames = (seconds * sr as f64) as usize;
+    let mut out = Vec::with_capacity(frames * 2);
+    for _ in 0..frames {
+        let (l, r) = engine.next_stereo();
+        out.push(l);
+        out.push(r);
+    }
+    (out, engine.meters())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::patch;
+
+    #[test]
+    fn automation_opens_a_filter_over_a_range() {
+        let src = r#"
+bpm 120
+master 0.8
+track lead {
+  osc saw
+  seq "xxxxxxxxxxxxxxxx"
+  step 1/16
+  cutoff 220
+  gain 0.8
+  len 1/16
+}
+automate {
+  bars "0-4 cutoff 220 -> 6000"
+}
+"#;
+        let p = patch::compile(src).unwrap();
+        assert_eq!(p.automation.len(), 1);
+        let (buf, _) = render_offline(p, 8.0, 48000.0);
+        // Brightness per bar: a first-difference energy rises as the filter opens.
+        let mono: Vec<f32> = buf.chunks(2).map(|c| c[0]).collect();
+        let per_bar = |bar: usize| {
+            let a = bar * 96_000; // 120 bpm: 2 s per bar, mono frames
+            let b = (a + 96_000).min(mono.len());
+            let s: f32 = mono[a..b].windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+            (s / (b - a) as f32).sqrt()
+        };
+        let first = per_bar(0);
+        let last = per_bar(3);
+        assert!(
+            last > first * 2.0,
+            "the filter should open: bar 0 {first:.5} bar 3 {last:.5}"
+        );
+    }
+
+    #[test]
+    fn a_ducked_track_dips_under_the_kick() {
+        let src = |duck: f32| {
+            format!(
+                "bpm 120\nmaster 0.8\ntrack kick {{\n  seq \"x\"\n  step 1/1\n  sound kick\n  gain 0.25\n}}\ntrack bass {{\n  osc sine\n  seq \"xxxxxxxxxxxxxxxx\"\n  step 1/16\n  notes \"0\"\n  len 1/16\n  gain 1.2\n  duck {duck}\n}}"
+            )
+        };
+        // The kick lands on every bar line; a ducked bass is quieter in the
+        // 80 ms after each hit than an unducked one.
+        let energy = |p: crate::patch::Patch| {
+            let (buf, _) = render_offline(p, 4.5, 48000.0);
+            let mono: Vec<f32> = buf.chunks(2).map(|c| c[0]).collect();
+            let mut s = 0.0f64;
+            let mut n = 0;
+            for bar in 0..2 {
+                let start = bar * 96_000 + 960; // 20 ms after the bar line
+                for v in &mono[start..(start + 2880).min(mono.len())] {
+                    s += (*v as f64) * (*v as f64);
+                    n += 1;
+                }
+            }
+            (s / n as f64).sqrt()
+        };
+        let dry = energy(patch::compile(&src(0.0)).unwrap());
+        let ducked = energy(patch::compile(&src(0.85)).unwrap());
+        assert!(
+            ducked < dry * 0.8,
+            "sidechain should duck the bass: dry {dry:.4} ducked {ducked:.4}"
+        );
+    }
+
+    #[test]
+    fn an_arrangement_can_switch_patterns() {
+        let src = r#"
+bpm 120
+master 0.8
+track hat {
+  seq "x..."
+  step 1/4
+  sound hat
+  gain 0.4
+  seq "xxxx"
+}
+arrange {
+  bars "0-2 hat"
+  bars "2-4 hat#2"
+}
+"#;
+        let p = patch::compile(src).unwrap();
+        assert_eq!(p.tracks[0].variants.len(), 2);
+        assert_eq!(p.variant_at("hat", 1.0), None, "default in the first bars");
+        assert_eq!(p.variant_at("hat", 3.0), Some(2), "the second rhythm later");
+        let (buf, _) = render_offline(p, 8.0, 48000.0);
+        let mono: Vec<f32> = buf.chunks(2).map(|c| c[0]).collect();
+        let rms = |a: usize, b: usize| {
+            let s: f64 = mono[a..b].iter().map(|v| (*v as f64) * (*v as f64)).sum();
+            (s / (b - a) as f64).sqrt()
+        };
+        let sparse = rms(48_000, 192_000); // bars 1-2
+        let dense = rms(240_000, 384_000); // bars 3-4
+        assert!(
+            dense > sparse * 1.4,
+            "the second variant has four times the hits: {sparse:.4} vs {dense:.4}"
+        );
+    }
+
+    #[test]
+    fn the_master_limiter_holds_the_ceiling() {
+        let src = r#"
+bpm 120
+master 1.4
+ceiling 0.9
+track a { osc saw
+  seq "xxxxxxxx"
+  step 1/8
+  gain 4.0
+}
+"#;
+        let p = patch::compile(src).unwrap();
+        let (buf, _) = render_offline(p, 2.0, 48000.0);
+        for s in &buf {
+            assert!(s.is_finite());
+            assert!(s.abs() <= 0.9 + 1e-6, "peak escaped the ceiling: {s}");
+        }
+    }
+
+    #[test]
+    fn a_drum_track_with_cutoff_is_filtered() {
+        let src = |extra: &str| {
+            format!(
+                "bpm 120\ntrack k {{\n  seq \"xxxx\"\n  step 1/4\n  sound hat\n  gain 0.9\n{extra}}}"
+            )
+        };
+        let bright = |p: crate::patch::Patch| {
+            let (buf, _) = render_offline(p, 1.0, 48000.0);
+            let m: Vec<f32> = buf.chunks(2).map(|c| c[0]).collect();
+            let s: f32 = m.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+            (s / m.len() as f32).sqrt()
+        };
+        let open = bright(patch::compile(&src("")).unwrap());
+        let muffled = bright(patch::compile(&src("  cutoff 200\n  res 0.3\n")).unwrap());
+        assert!(open > 0.001, "the open hat should be audible: {open:.5}");
+        assert!(
+            open > muffled * 3.0,
+            "cutoff must muffle a drum: open {open:.4} filtered {muffled:.4}"
+        );
+    }
+
+    #[test]
+    fn lfo_sweeps_pitch() {
+        let src = r#"
+bpm 120
+master 0.8
+track lead {
+  osc sine
+  seq "x"
+  step 1/1
+  notes "12"
+  len 1/1
+  lfo 0.5
+  lfo_depth 12
+  gain 1.0
+}
+"#;
+        let p = patch::compile(src).unwrap();
+        let (buf, _) = render_offline(p, 2.0, 48000.0);
+        let mono: Vec<f32> = buf.chunks(2).map(|c| c[0]).collect();
+        // Zero crossings of a sine are its frequency. A ±12 semitone sweep has
+        // to move it by ~4x across the LFO cycle.
+        let mut rates = Vec::new();
+        for w in mono.chunks(2400) {
+            let zc = w
+                .windows(2)
+                .filter(|p| (p[0] < 0.0) != (p[1] < 0.0))
+                .count();
+            rates.push(zc as f32 / (w.len() as f32 / 48000.0) / 2.0);
+        }
+        let max = rates.iter().cloned().fold(0.0f32, f32::max);
+        let min = rates.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(min > 5.0, "no signal: {rates:?}");
+        assert!(
+            max > min * 2.0,
+            "pitch should sweep, min {min:.0} Hz max {max:.0} Hz"
+        );
+    }
+
+    const MINIMAL: &str = r#"
+bpm 128
+seed 3
+track kick { euclid(4, 16)
+  sound kick }
+track bass { seq "x..x..x.x..x...."
+  notes "0 0 3 0 5 3 -1 0"
+  osc saw
+  cutoff 400
+  gain 0.6 }
+stage { shader bars
+  hue <- bass.amp }
+"#;
+
+    #[test]
+    fn one_kick_per_beat() {
+        let p =
+            patch::compile("bpm 120\ntrack k {\n seq \"x\"\n step 1/4\n sound kick\n}").unwrap();
+        let shared = Shared::new(&p);
+        let mut e = Engine::new(p, 48000.0, shared);
+        for _ in 0..48000 {
+            e.next_stereo();
+        }
+        assert!(
+            (2..=3).contains(&e.voices_started),
+            "expected 2 kicks in one second, started {}",
+            e.voices_started
+        );
+    }
+
+    #[test]
+    fn renders_audio_without_nans() {
+        let p = patch::compile(MINIMAL).unwrap();
+        let (samples, meters) = render_offline(p, 2.0, 48000.0);
+        assert_eq!(samples.len(), 2 * 96000);
+        let stats = crate::wav::analyse(&samples);
+        assert_eq!(stats.nan, 0);
+        assert!(stats.peak > 0.05, "should make sound, peak={}", stats.peak);
+        assert!(stats.peak <= 1.0, "must not clip, peak={}", stats.peak);
+        assert!(stats.rms > 0.005, "rms={}", stats.rms);
+        assert!(meters.bar() >= 0.5, "clock advanced, bar={}", meters.bar());
+        assert_eq!(meters.names, vec!["kick", "bass"]);
+    }
+
+    #[test]
+    fn is_deterministic() {
+        let src = MINIMAL.replace("seed 3", "seed 9");
+        let p1 = patch::compile(&src).unwrap();
+        let p2 = patch::compile(&src).unwrap();
+        let (a, _) = render_offline(p1, 1.0, 48000.0);
+        let (b, _) = render_offline(p2, 1.0, 48000.0);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn tracks_have_levels() {
+        let p = patch::compile(MINIMAL).unwrap();
+        let (_s, meters) = render_offline(p, 1.0, 48000.0);
+        assert!(meters.amp(0) > 0.0 || meters.amp(1) > 0.0);
+        assert!(meters.hit(0) > 0.0);
+    }
+
+    #[test]
+    fn a_patch_that_grows_mid_set_does_not_panic() {
+        // The crash: a cue (or the critic's fill) adds a track, and a per-track
+        // array that was never resized is indexed one past its end — inside the
+        // audio callback, where a panic aborts the process.
+        let p = patch::compile(MINIMAL).unwrap();
+        let shared = Shared::new(&p);
+        let mut engine = Engine::new(p, 48000.0, shared.clone());
+        for _ in 0..4800 {
+            engine.next_stereo();
+        }
+        let mut grown = String::from(MINIMAL);
+        for name in ["hat", "clap", "shaker", "tom"] {
+            grown.push_str(&format!(
+                "track {name} {{\n  seq \"x...x...\"\n  sound {}\n  gain 0.2\n}}\n",
+                if name == "hat" { "hat" } else { "rim" }
+            ));
+        }
+        let next = patch::compile(&grown).unwrap();
+        assert_eq!(next.tracks.len(), 6);
+        shared.queue_patch(next);
+        let mut peak = 0.0f32;
+        for _ in 0..48000 {
+            let (l, r) = engine.next_stereo();
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        assert_eq!(engine.patch().tracks.len(), 6);
+        assert!(peak > 0.02, "still sounding after the patch grew, peak={peak}");
+    }
+
+    #[test]
+    fn hot_swap_keeps_playing() {
+        let p = patch::compile(MINIMAL).unwrap();
+        let shared = Shared::new(&p);
+        let mut engine = Engine::new(p, 48000.0, shared.clone());
+        for _ in 0..24000 {
+            engine.next_stereo();
+        }
+        let next = patch::compile(&MINIMAL.replace("bpm 128", "bpm 140")).unwrap();
+        shared.queue_patch(next);
+        let mut peak = 0.0f32;
+        for _ in 0..48000 {
+            let (l, r) = engine.next_stereo();
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        assert!(shared.swaps.load(Ordering::Relaxed) == 1, "patch swapped");
+        assert_eq!(engine.patch().bpm, 140.0);
+        assert!(peak > 0.02, "still sounding after swap, peak={peak}");
+    }
+}
+
+#[cfg(test)]
+mod critic_observe {
+    use super::Critic;
+
+    #[test]
+    fn quiet_until_the_set_has_started() {
+        let mut c = Critic::default();
+        for bar in [0.0, 2.0, 4.0, 7.0] {
+            assert_eq!(c.observe(bar, "intro|3|2"), None);
+        }
+    }
+
+    #[test]
+    fn speaks_after_sixteen_static_bars() {
+        let mut c = Critic::default();
+        assert_eq!(c.observe(8.0, "intro|3|2"), None); // first sighting
+        assert_eq!(c.observe(20.0, "intro|3|2"), None); // 12 bars: too early
+        assert_eq!(c.observe(24.0, "intro|3|2"), Some(0)); // 16 bars
+        // and it does not nag
+        assert_eq!(c.observe(26.0, "intro|3|2"), None);
+        assert_eq!(c.observe(41.0, "intro|3|2"), Some(1));
+    }
+
+    #[test]
+    fn a_change_resets_the_clock() {
+        let mut c = Critic::default();
+        c.observe(8.0, "intro|3|2");
+        assert_eq!(c.observe(30.0, "drop|5|2"), None); // the patch moved
+        assert_eq!(c.observe(40.0, "drop|5|2"), None); // 10 bars since the move
+        assert_eq!(c.observe(47.0, "drop|5|2"), Some(0));
+    }
+}

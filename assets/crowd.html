@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#07060f">
+<title>crowd · algorust</title>
+<style>
+  :root{--hot:#ff4fd8;--cy:#7df9ff;--bg:#07060f;--dim:#8d86ab}
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%}
+  body{background:var(--bg);color:#f2eefe;font:400 16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+    display:flex;flex-direction:column;overflow:hidden;touch-action:manipulation;
+    background-image:radial-gradient(circle at 50% 120%,rgba(255,79,216,.28),transparent 60%),
+                     radial-gradient(circle at 20% -10%,rgba(125,249,255,.18),transparent 55%)}
+  header{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:18px 18px 0;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
+  header b{color:#fff;font-weight:600}
+  #bar{height:3px;margin:10px 18px 0;border-radius:2px;background:rgba(255,255,255,.08);overflow:hidden}
+  #bar i{display:block;height:100%;width:0%;background:linear-gradient(90deg,var(--cy),var(--hot));transition:width .25s ease}
+  main{flex:1;display:flex;align-items:center;justify-content:center;padding:16px}
+  #tap{width:min(74vw,340px);aspect-ratio:1;border-radius:50%;border:1px solid rgba(255,255,255,.16);
+    background:radial-gradient(circle at 50% 35%,rgba(255,255,255,.16),rgba(255,255,255,.03) 60%,transparent 70%);
+    color:#fff;font:700 clamp(22px,7vw,34px)/1 inherit;letter-spacing:.22em;text-transform:uppercase;
+    box-shadow:0 0 0 1px rgba(255,79,216,.14),0 30px 80px -20px rgba(255,79,216,.55),inset 0 0 60px rgba(125,249,255,.10);
+    transition:transform .06s ease,box-shadow .2s ease;user-select:none}
+  #tap:active,#tap.hit{transform:scale(.965);box-shadow:0 0 0 2px rgba(255,79,216,.5),0 0 120px rgba(255,79,216,.55),inset 0 0 90px rgba(255,255,255,.18)}
+  #tap small{display:block;margin-top:10px;font:500 10px/1 inherit;letter-spacing:.18em;color:var(--dim)}
+  footer{padding:0 18px max(18px,env(safe-area-inset-bottom));display:flex;justify-content:space-between;gap:12px;
+    font-size:11px;color:var(--dim);letter-spacing:.08em}
+  #msg{color:#ffd6f4}
+  #n{font-variant-numeric:tabular-nums;color:#fff}
+</style>
+</head>
+<body>
+<header>
+  <span>crowd · <b id="n">0</b> <span id="pn">phones</span></span>
+  <span id="meta">…</span>
+</header>
+<div id="bar"><i></i></div>
+<main>
+  <button id="tap">tap<small>or shake your phone</small></button>
+</main>
+<footer>
+  <span id="msg">the room is the instrument</span>
+  <span id="hz">0.00</span>
+</footer>
+<script>
+const $ = s => document.querySelector(s);
+const id = (() => {
+  let v = localStorage.getItem("crowd-id");
+  if (!v) { v = Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem("crowd-id", v); }
+  return v;
+})();
+
+let energy = 0;
+let pending = 0;
+
+function setPeople(n){
+  $("#n").textContent = n;
+  $("#pn").textContent = n === 1 ? "phone" : "phones";
+}
+
+function paint() {
+  document.documentElement.style.setProperty("--e", energy);
+  document.querySelector("#bar i").style.width = Math.round(energy * 100) + "%";
+  $("#hz").textContent = energy.toFixed(2);
+  // the glow follows the room
+  document.body.style.filter = `saturate(${1 + energy * 0.5})`;
+  const t = document.querySelector("#tap");
+  t.style.boxShadow = `0 0 ${40 + energy * 140}px ${energy * 10}px rgba(255,79,216,${0.18 + energy * 0.5}), inset 0 0 ${40 + energy * 90}px rgba(125,249,255,${0.08 + energy * 0.2})`;
+  t.style.background = `radial-gradient(circle at 50% 35%, rgba(255,255,255,${0.10 + energy * 0.30}), rgba(255,255,255,.03) 60%, transparent 70%)`;
+}
+
+async function tap(weight) {
+  navigator.vibrate && navigator.vibrate(8);
+  $("#tap").classList.add("hit");
+  setTimeout(() => $("#tap").classList.remove("hit"), 70);
+  // optimistic: a tap moves the needle before the round trip lands
+  energy = Math.min(1, energy + 0.06);
+  paint();
+  pending++;
+  try {
+    const r = await fetch("/crowd/tap", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, weight })
+    }).then(x => x.json());
+    energy = r.energy ?? energy;
+    setPeople(r.people ?? 0);
+    paint();
+  } catch {
+    $("#msg").textContent = "lost the server — is `algorust serve` running?";
+  } finally {
+    pending--;
+  }
+}
+
+$("#tap").addEventListener("touchstart", e => { e.preventDefault(); tap(1); }, { passive: false });
+$("#tap").addEventListener("mousedown", e => { e.preventDefault(); tap(1); });
+addEventListener("keydown", e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); tap(1); } });
+
+// Shaking counts for less than a deliberate tap: it is enthusiasm, not intent.
+let lastShake = 0;
+addEventListener("devicemotion", (e) => {
+  const a = e.accelerationIncludingGravity;
+  if (!a) return;
+  const mag = Math.hypot(a.x || 0, a.y || 0, a.z || 0);
+  const now = performance.now();
+  if (mag > 18 && now - lastShake > 120) { lastShake = now; tap(0.5); }
+});
+
+async function poll() {
+  try {
+    const r = await fetch("/api/crowd").then(x => x.json());
+    if (pending === 0) { energy = energy * 0.55 + (r.energy ?? 0) * 0.45; paint(); }
+    setPeople(r.people ?? 0);
+    $("#meta").textContent = (window.__meta || "");
+  } catch {}
+  setTimeout(poll, 900);
+}
+poll();
+
+// The page shows where the set is, so the audience can feel the bar line.
+async function meta() {
+  try {
+    const s = await fetch("/api/state").then(x => x.json());
+    window.__meta = `${Math.round(s.bpm || 0)} bpm · bar ${Math.floor(s.bar || 0)}`;
+    $("#meta").textContent = window.__meta;
+  } catch {}
+  setTimeout(meta, 2000);
+}
+meta();
+
+setTimeout(() => { $("#msg").textContent = "keep tapping — the room drives the visuals"; }, 9000);
+</script>
+</body>
+</html>

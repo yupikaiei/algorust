@@ -21,6 +21,7 @@ const BREATHE: &str = include_str!("../examples/breathe.pls");
 const BREAKS: &str = include_str!("../examples/breaks.pls");
 const HYPNO: &str = include_str!("../examples/hypnotic.pls");
 const RAVE: &str = include_str!("../examples/rave.pls");
+const IRON_PENDULUM: &str = include_str!("../examples/iron_pendulum.pls");
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -139,7 +140,7 @@ fn usage() {
     println!("  algorust ask    \"<prompt>\" [options]    agent writes a patch from words");
     println!("  algorust set    <file.set> [options]    render a whole set, crossfaded");
     println!("  algorust tutorial [--lesson n]        ten guided lessons, checked as you go");
-    println!("  algorust demo   [acid|breaks|hypnotic|rave|firestarter|breathe]");
+    println!("  algorust demo   [acid|breaks|hypnotic|rave|firestarter|breathe|iron]");
     println!("  algorust help\n");
     println!("{b}OPTIONS{r}");
     println!("  --out, -o <path>     output WAV (render/ask)      [default algorust.wav]");
@@ -154,6 +155,9 @@ fn usage() {
     println!("  --report             print the section and loudness table");
     println!("  --lufs <n>           normalise to an integrated loudness target");
     println!("  --stems <dir>        also write one WAV per track plus master.wav");
+    println!("  --analyze            stereo/spectrum/spectrogram/stem loudness report");
+    println!("  --ref <path.wav>     reference WAV for loudness comparison");
+    println!("  --ref-lufs <n>       loudness target for --analyze        [default -9]");
     println!("  --osc <n>            serve: listen for OSC on this UDP port");
     println!("  --max-flash-hz <n>   serve: strobe limit for `flash`      [default 3]");
     println!("  --epilepsy-ok        serve: lift the strobe limit");
@@ -261,6 +265,40 @@ fn cmd_render(ctx: &Ctx) -> i32 {
         );
     }
 
+    if ctx.has("analyze") {
+        let target = ctx.num("ref-lufs", -9.0) as f32;
+        let mut ref_lufs: Option<f32> = None;
+        if let Some(rpath) = ctx.get("ref") {
+            match algorust::sample::load(Path::new(rpath)) {
+                Ok(r) => {
+                    let mut inter = Vec::with_capacity(r.data.len() * 2);
+                    for i in 0..r.data.len() {
+                        let l = r.data[i];
+                        let right = r.data_r.as_ref().map(|ch| ch[i]).unwrap_or(l);
+                        inter.push(l);
+                        inter.push(right);
+                    }
+                    let lv = measure::lufs(&inter, r.rate);
+                    if (r.rate - sr as f32).abs() > 1.0 {
+                        println!(
+                            "note: reference is {:.0} Hz (mix is {sr} Hz); LUFS coefficients assume 48 kHz",
+                            r.rate
+                        );
+                    }
+                    ref_lufs = Some(lv);
+                }
+                Err(e) => println!("could not read reference `{rpath}`: {e}"),
+            }
+        }
+        print!(
+            "\n{}",
+            measure::analyze(&patch, &samples, sr as f32, seconds, target, ref_lufs)
+        );
+        if let Some(dir) = ctx.get("stems") {
+            print!("{}", stem_table(&patch, Path::new(dir)));
+        }
+    }
+
     println!(
         "\npeak {:.3} · rms {:.3} · silent {:.0}% · {:.0} bars · {:.2}s to render",
         stats.peak,
@@ -280,6 +318,49 @@ fn cmd_render(ctx: &Ctx) -> i32 {
         fs::metadata(out).map(|m| m.len() / 1024).unwrap_or(0)
     );
     0
+}
+
+/// Per-stem loudness table, read back from the WAVs `--stems` wrote.
+fn stem_table(patch: &Patch, dir: &Path) -> String {
+    let mut rows: Vec<(f32, f32, String)> = Vec::new();
+    let mut names: Vec<String> = patch.tracks.iter().map(|t| t.name.clone()).collect();
+    names.push("master".into());
+    for name in names {
+        let safe: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = dir.join(format!("{safe}.wav"));
+        let Ok(smp) = algorust::sample::load(&path) else {
+            continue;
+        };
+        let n = smp.data.len().max(1);
+        let mut ss = 0.0f64;
+        let mut peak = 0.0f32;
+        for i in 0..smp.data.len() {
+            let l = smp.data[i];
+            let r = smp.data_r.as_ref().map(|ch| ch[i]).unwrap_or(l);
+            ss += (l * l + r * r) as f64;
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        let rms = (ss / (2.0 * n as f64)).sqrt() as f32;
+        let db = |x: f32| if x <= 1e-9 { -120.0 } else { 20.0 * x.log10() };
+        rows.push((db(rms), db(peak), name));
+    }
+    rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out = String::new();
+    out.push_str("  stem loudness (sorted loudest first)\n");
+    out.push_str("    track            rms       peak\n");
+    for (r, p, name) in rows {
+        out.push_str(&format!("    {:<15} {:6.1} dB {:6.1} dB\n", name, r, p));
+    }
+    out
 }
 
 /// Renders the mix and every track's contribution in one pass, writing stems
@@ -1002,15 +1083,16 @@ fn cmd_demo(ctx: &Ctx) -> i32 {
         "rave" => RAVE,
         "firestarter" | "fire" => FIRESTARTER,
         "breathe" => BREATHE,
+        "iron" | "iron_pendulum" | "pendulum" => IRON_PENDULUM,
         "list" => {
             println!(
-                "demo patches:\n  acid         rolling 303 acid techno\n  breaks       chopped breakbeat\n  hypnotic     minimal, dubby, slow-burn\n  rave         hard 4/4 rave with supersaw stabs\n  firestarter  a full Prodigy-style song with a written arrangement\n  breathe      the slower, heavier one: sub-bass riff, filtered intro"
+                "demo patches:\n  acid         rolling 303 acid techno\n  breaks       chopped breakbeat\n  hypnotic     minimal, dubby, slow-burn\n  rave         hard 4/4 rave with supersaw stabs\n  firestarter  a full Prodigy-style song with a written arrangement\n  breathe      the slower, heavier one: sub-bass riff, filtered intro\n  iron         Prodigy x Pendulum: 174 bpm dnb, punk riff, hoover rave section"
             );
             return 0;
         }
         other => {
             eprintln!(
-                "unknown demo `{other}` — try acid, breaks, hypnotic, rave, firestarter, breathe"
+                "unknown demo `{other}` — try acid, breaks, hypnotic, rave, firestarter, breathe, iron"
             );
             return 2;
         }

@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::automation::{Param, Ramp};
-use crate::dsp::{Adsr, Delay, Onepole, Reverb, Rng, Svf, midi_pitch};
-use crate::patch::{Drum, NoteStep, Patch, Wave};
+use crate::dsp::{Adsr, ConvReverb, Delay, Onepole, Reverb, Rng, Svf, midi_pitch};
+use crate::patch::{Drum, LfoShape, NoteStep, Patch, Wave};
 use crate::settings::Settings;
 
 pub const MAX_VOICES: usize = 256;
@@ -247,6 +247,10 @@ struct Trigger {
     deg: i32,
     accent: f32,
     delay_s: f32,
+    /// Which sample slice this hit plays (0 when the track is not sliced).
+    slice: usize,
+    /// Round-robin index for sample banks.
+    rr: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -258,6 +262,8 @@ struct TrackRt {
     last_deg: i32,
     /// Last frequency this track played, for `glide`.
     last_hz: f32,
+    /// Round-robin hit counter for sample banks.
+    rr: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -296,8 +302,34 @@ struct Voice {
     pos: f64,
     step: f64,
     looped: bool,
+    /// Current slice bounds, in source frames (inclusive start, exclusive end).
+    sample_start: f64,
+    sample_end: f64,
     send_delay: f32,
     send_rev: f32,
+    /// Three parallel band-passes for the `vox` formant oscillator.
+    fmt: [Svf; 3],
+    /// Right-channel filter for stereo samples.
+    filt_r: Svf,
+    /// Optional convolution send.
+    send_conv: f32,
+    /// LFO shape and the held value for sample-and-hold random.
+    lfo_shape: LfoShape,
+    lfo_rand: f32,
+    /// Per-voice bitcrush state (left + right for stereo samples).
+    crush_level: f32,
+    crush_phase: f32,
+    crush_held: f32,
+    crush_phase_r: f32,
+    crush_held_r: f32,
+    /// Per-voice chorus delay lines.
+    chorus: f32,
+    chorus_phase: f32,
+    chorus_buf: Vec<f32>,
+    chorus_pos: usize,
+    chorus_phase_r: f32,
+    chorus_buf_r: Vec<f32>,
+    chorus_pos_r: usize,
     rng: Rng,
     t: f32,
     delay: f32,
@@ -339,8 +371,27 @@ impl Voice {
             pos: 0.0,
             step: 1.0,
             looped: false,
+            sample_start: 0.0,
+            sample_end: 0.0,
             send_delay: 0.0,
             send_rev: 0.0,
+            fmt: [Svf::default(); 3],
+            filt_r: Svf::default(),
+            send_conv: 0.0,
+            lfo_shape: LfoShape::Sine,
+            lfo_rand: 0.0,
+            crush_level: 0.0,
+            crush_phase: 0.0,
+            crush_held: 0.0,
+            crush_phase_r: 0.0,
+            crush_held_r: 0.0,
+            chorus: 0.0,
+            chorus_phase: 0.0,
+            chorus_buf: vec![0.0; 4096],
+            chorus_pos: 0,
+            chorus_phase_r: 0.0,
+            chorus_buf_r: vec![0.0; 4096],
+            chorus_pos_r: 0,
             rng: Rng::new(1),
             t: 0.0,
             delay: 0.0,
@@ -350,59 +401,139 @@ impl Voice {
     }
 
     #[inline]
-    fn render(&mut self, sr: f32) -> f32 {
+    fn render(&mut self, sr: f32) -> (f32, f32) {
         if self.delay > 0.0 {
             self.delay -= 1.0 / sr;
-            return 0.0;
+            return (0.0, 0.0);
         }
         self.t += 1.0 / sr;
-        // Modulation comes before the drum branch so a filtered break can use
-        // it too. Pitch and filter: the siren, the wobble, the wah.
+        // Modulation comes before the drum/sample branches so filtered breaks
+        // and samples can use it too. Pitch and filter: siren, wobble, wah.
         let mut wob = 0.0;
         let mut wcut = 0.0;
         if self.lfo_depth != 0.0 || self.lfo_cut != 0.0 {
-            let s = (self.lfo_phase * TAU).sin();
-            wob = s * self.lfo_depth;
-            wcut = s * self.lfo_cut;
+            let raw = match self.lfo_shape {
+                LfoShape::Sine => (self.lfo_phase * TAU).sin(),
+                LfoShape::Tri => 1.0 - 4.0 * (self.lfo_phase - 0.5).abs(),
+                LfoShape::Saw => 2.0 * self.lfo_phase - 1.0,
+                LfoShape::Square => {
+                    if self.lfo_phase < 0.5 {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                }
+                LfoShape::Random => self.lfo_rand,
+            };
+            wob = raw * self.lfo_depth;
+            wcut = raw * self.lfo_cut;
             if self.lfo_hz > 0.0 {
                 self.lfo_phase += self.lfo_hz / sr;
                 if self.lfo_phase >= 1.0 {
-                    self.lfo_phase -= 1.0;
+                    self.lfo_phase -= self.lfo_phase.floor();
+                    if matches!(self.lfo_shape, LfoShape::Random) {
+                        self.lfo_rand = self.rng.bipolar();
+                    }
                 }
             }
         }
         if let Some(smp) = self.sample.clone() {
-            let len = smp.data.len();
+            // A sample voice still has envelope, gate and optional filter: a
+            // looped break can be stuttered with `len`, and `cutoff` sweeps it.
+            if !self.gate_done && self.t >= self.len {
+                self.env.gate_off();
+                self.gate_done = true;
+            }
+            if self.gate_done && self.env.is_idle() {
+                self.active = false;
+                return (0.0, 0.0);
+            }
+            let e = self.env.process(sr);
+            if e <= 0.0 && self.gate_done {
+                self.active = false;
+                return (0.0, 0.0);
+            }
+            let stereo = smp.data_r.is_some();
+            let len = if stereo {
+                smp.data
+                    .len()
+                    .min(smp.data_r.as_ref().map(|r| r.len()).unwrap_or(0))
+            } else {
+                smp.data.len()
+            };
             if len == 0 {
                 self.active = false;
-                return 0.0;
+                return (0.0, 0.0);
             }
-            if self.pos >= len as f64 {
+            let start = self.sample_start.clamp(0.0, len as f64);
+            let end = self.sample_end.clamp(start, len as f64);
+            if end <= start {
+                self.active = false;
+                return (0.0, 0.0);
+            }
+            if self.pos >= end {
                 if self.looped {
-                    self.pos %= len as f64;
+                    let span = end - start;
+                    self.pos = start + (self.pos - start) % span.max(1.0);
                 } else {
                     self.active = false;
-                    return 0.0;
+                    return (0.0, 0.0);
                 }
             }
-            let i = self.pos as usize % len;
-            let j = (i + 1) % len;
+            let i = self.pos.floor().clamp(0.0, (len - 1) as f64) as usize;
             let frac = (self.pos - self.pos.floor()) as f32;
-            let v = smp.data[i] * (1.0 - frac) + smp.data[j] * frac;
+            let j = if self.pos.floor() + 1.0 < end {
+                (i + 1).min(len - 1)
+            } else {
+                i
+            };
+            let mut out_l = smp.data[i] * (1.0 - frac) + smp.data[j] * frac;
+            let mut out_r = if stereo {
+                let r = smp.data_r.as_ref().unwrap();
+                r[i] * (1.0 - frac) + r[j] * frac
+            } else {
+                out_l
+            };
             self.pos += self.step;
-            return v;
+            if self.cut_set {
+                let cutoff =
+                    (self.cut * 2.0f32.powf(self.fenv * e + wcut)).clamp(25.0, 19000.0);
+                let (lp, _, _) = self.filt.process(out_l, cutoff, self.res, sr);
+                out_l = lp;
+                if stereo {
+                    let (lpr, _, _) = self.filt_r.process(out_r, cutoff, self.res, sr);
+                    out_r = lpr;
+                } else {
+                    out_r = out_l;
+                }
+            }
+            if self.drive > 0.0 {
+                out_l = crate::dsp::saturate(out_l, self.drive);
+                out_r = if stereo {
+                    crate::dsp::saturate(out_r, self.drive)
+                } else {
+                    out_l
+                };
+            }
+            // Velocity/accent and the envelope now apply to samples too.
+            let g = e * self.amp;
+            if stereo {
+                return self.fx_stereo(out_l * g, out_r * g, sr);
+            }
+            let v = self.fx(out_l * g, sr);
+            return (v, v);
         }
         if let Some(d) = self.drum {
             let s = self.drum_sample(d, sr);
             if !self.cut_set {
-                return s;
+                return (s, s);
             }
             // Only drum tracks that set `cutoff` are filtered: a lowpass on a
             // break is the oldest intro device there is, and everything else
             // keeps its raw transient.
             let cutoff = (self.cut * 2.0f32.powf(wcut)).clamp(25.0, 19000.0);
             let (lp, _, _) = self.filt.process(s, cutoff, self.res, sr);
-            return lp;
+            return (lp, lp);
         }
         if !self.gate_done && self.t >= self.len {
             self.env.gate_off();
@@ -410,12 +541,12 @@ impl Voice {
         }
         if self.gate_done && self.env.is_idle() {
             self.active = false;
-            return 0.0;
+            return (0.0, 0.0);
         }
         let e = self.env.process(sr);
         if e <= 0.0 && self.gate_done {
             self.active = false;
-            return 0.0;
+            return (0.0, 0.0);
         }
 
         let n = self.unison.clamp(1, 8) as usize;
@@ -452,15 +583,94 @@ impl Voice {
         }
         acc /= n as f32;
 
-        let cutoff = (self.cut * 2.0f32.powf(self.fenv * e + wcut)).clamp(25.0, 19000.0);
-        let (lp, bp, hp) = self.filt.process(acc, cutoff, self.res, sr);
-        let shaped = match self.wave {
-            Wave::Noise => hp,
-            Wave::Square | Wave::Saw | Wave::Supersaw => lp,
-            _ => lp,
+        let shaped = if self.wave == Wave::Vox {
+            // Formant voice: the saw source excites three vowel formants (ah).
+            // `cutoff` shifts the formants (1000 = natural voice), `lfo_cut` moves them.
+            let scale = (self.cut / 1000.0).clamp(0.35, 2.5) * 2.0f32.powf(wcut);
+            let r = (0.55 + self.res * 0.4).clamp(0.05, 0.95);
+            let (_, b1, _) = self.fmt[0].process(acc, 700.0 * scale, r, sr);
+            let (_, b2, _) = self.fmt[1].process(acc, 1220.0 * scale, r * 0.9, sr);
+            let (_, b3, _) = self.fmt[2].process(acc, 2600.0 * scale, r * 0.8, sr);
+            (b1 + b2 * 0.7 + b3 * 0.45) * 1.5
+        } else {
+            let cutoff = (self.cut * 2.0f32.powf(self.fenv * e + wcut)).clamp(25.0, 19000.0);
+            let (lp, _, hp) = self.filt.process(acc, cutoff, self.res, sr);
+            match self.wave {
+                Wave::Noise => hp,
+                _ => lp,
+            }
         };
-        let _ = bp;
-        crate::dsp::saturate(shaped, self.drive) * e * self.amp
+        let out = self.fx(crate::dsp::saturate(shaped, self.drive) * e * self.amp, sr);
+        (out, out)
+    }
+
+    /// Per-voice post effects: bitcrush + chorus on the left/mono channel.
+    #[inline]
+    fn fx(&mut self, x: f32, sr: f32) -> f32 {
+        self.fx_ch(x, sr, false)
+    }
+
+    #[inline]
+    fn fx_stereo(&mut self, l: f32, r: f32, sr: f32) -> (f32, f32) {
+        (self.fx_ch(l, sr, false), self.fx_ch(r, sr, true))
+    }
+
+    #[inline]
+    fn fx_ch(&mut self, x: f32, sr: f32, right: bool) -> f32 {
+        let mut x = x;
+        if self.crush_level > 0.0 {
+            let rate = 1.0 - 0.9 * self.crush_level;
+            let phase_ref = if right {
+                &mut self.crush_phase_r
+            } else {
+                &mut self.crush_phase
+            };
+            let held_ref = if right {
+                &mut self.crush_held_r
+            } else {
+                &mut self.crush_held
+            };
+            *phase_ref += rate;
+            if *phase_ref >= 1.0 {
+                *phase_ref -= phase_ref.floor();
+                let bits = 16.0 - 13.0 * self.crush_level;
+                let steps = 2.0f32.powf((bits - 1.0).max(1.0));
+                *held_ref = (x * steps).round() / steps;
+            }
+            x = *held_ref;
+        }
+        let depth = self.chorus;
+        if depth > 0.0 {
+            let (buf, pos_ref, phase_ref) = if right {
+                (
+                    &mut self.chorus_buf_r,
+                    &mut self.chorus_pos_r,
+                    &mut self.chorus_phase_r,
+                )
+            } else {
+                (
+                    &mut self.chorus_buf,
+                    &mut self.chorus_pos,
+                    &mut self.chorus_phase,
+                )
+            };
+            let n = buf.len();
+            if n > 4 {
+                buf[*pos_ref] = x;
+                let phase = *phase_ref;
+                *phase_ref += 0.37 / sr;
+                if *phase_ref >= 1.0 {
+                    *phase_ref -= 1.0;
+                }
+                let d = 0.012 + 0.008 * depth * (1.0 + (phase * TAU).sin()) * 0.5;
+                let delay = ((d * sr) as usize).clamp(1, n - 2);
+                let read = (*pos_ref + n - delay) % n;
+                let wet = buf[read];
+                *pos_ref = (*pos_ref + 1) % n;
+                x = x * 0.7 + wet * 0.55 * depth;
+            }
+        }
+        x
     }
 
     #[inline]
@@ -599,6 +809,8 @@ pub struct Engine {
     rng: Rng,
     delay: Delay,
     reverb: Reverb,
+    /// Present when the patch sets `ir`: convolution replaces the reverb bus.
+    conv: Option<ConvReverb>,
     trig_buf: Vec<Trigger>,
     amp_acc: Vec<f32>,
     meter_amp: Vec<f32>,
@@ -617,6 +829,14 @@ pub struct Engine {
     arrange_gain: Vec<f32>,
     /// Per-track sidechain depth, read from the patch each block.
     track_duck: Vec<f32>,
+    /// Per-track dry sums and mix-bus FX state (shelves + compressor).
+    track_l: Vec<f32>,
+    track_r: Vec<f32>,
+    trk_lo_l: Vec<Onepole>,
+    trk_lo_r: Vec<Onepole>,
+    trk_hi_l: Vec<Onepole>,
+    trk_hi_r: Vec<Onepole>,
+    trk_comp: Vec<f32>,
     /// Envelope of the last kick hit: drives the sidechain.
     kick_env: f32,
     kick_coef: f32,
@@ -645,10 +865,14 @@ impl Engine {
                 base_time: 0.0,
                 last_deg: 0,
                 last_hz: 0.0,
+                rr: 0,
             });
         }
         let seed = patch.seed as u32 ^ 0x51ED_2701;
         let ramps = automation_ramps(&patch);
+        let conv = patch.ir.as_ref().map(|ir| {
+            ConvReverb::new(&ir.data, ir.data_r.as_deref(), ir.rate, sr)
+        });
         let e = Self {
             sr,
             patch,
@@ -663,6 +887,7 @@ impl Engine {
             rng: Rng::new(seed),
             delay: Delay::new(sr, 1.5),
             reverb: Reverb::new(sr),
+            conv,
             trig_buf: Vec::with_capacity(32),
             amp_acc: vec![0.0; n.max(1)],
             meter_amp: vec![0.0; n.max(1)],
@@ -676,6 +901,13 @@ impl Engine {
             track_faders: vec![1.0; n.max(1)],
             arrange_gain: vec![1.0; n.max(1)],
             track_duck: vec![0.0; n.max(1)],
+            track_l: vec![0.0; n.max(1)],
+            track_r: vec![0.0; n.max(1)],
+            trk_lo_l: vec![Onepole::default(); n.max(1)],
+            trk_lo_r: vec![Onepole::default(); n.max(1)],
+            trk_hi_l: vec![Onepole::default(); n.max(1)],
+            trk_hi_r: vec![Onepole::default(); n.max(1)],
+            trk_comp: vec![1.0; n.max(1)],
             kick_env: 0.0,
             kick_coef: (-1.0 / (sr * 0.09)).exp(),
             eq_lo_l: Onepole::default(),
@@ -757,40 +989,122 @@ impl Engine {
         let mut r = 0.0f32;
         let mut send_d = 0.0f32;
         let mut send_r = 0.0f32;
+        let mut send_c = 0.0f32;
+        if self.track_l.len() < n_tracks {
+            self.track_l.resize(n_tracks, 0.0);
+            self.track_r.resize(n_tracks, 0.0);
+            self.trk_lo_l.resize(n_tracks, Onepole::default());
+            self.trk_lo_r.resize(n_tracks, Onepole::default());
+            self.trk_hi_l.resize(n_tracks, Onepole::default());
+            self.trk_hi_r.resize(n_tracks, Onepole::default());
+            self.trk_comp.resize(n_tracks, 1.0);
+        }
+        for x in self.track_l[..n_tracks].iter_mut() {
+            *x = 0.0;
+        }
+        for x in self.track_r[..n_tracks].iter_mut() {
+            *x = 0.0;
+        }
         for i in 0..self.voices.len() {
             if !self.voices[i].active {
                 continue;
             }
-            let s = self.voices[i].render(self.sr);
-            if !s.is_finite() {
+            let (vl, vr) = self.voices[i].render(self.sr);
+            if !vl.is_finite() || !vr.is_finite() {
                 self.voices[i].active = false;
                 continue;
             }
+            let stereo = self.voices[i]
+                .sample
+                .as_ref()
+                .map(|s| s.is_stereo())
+                .unwrap_or(false);
             let v = &self.voices[i];
             let ti = v.track.min(n_tracks.saturating_sub(1));
             let duck = 1.0 - self.track_duck.get(ti).copied().unwrap_or(0.0) * self.kick_env;
-            let s = s
-                * self.track_faders.get(ti).copied().unwrap_or(1.0)
-                * self.arrange_gain.get(ti).copied().unwrap_or(1.0)
-                * duck.clamp(0.0, 1.0);
+            let fader = self.track_faders.get(ti).copied().unwrap_or(1.0);
+            let arr = self.arrange_gain.get(ti).copied().unwrap_or(1.0);
+            let duck_gain = duck.clamp(0.0, 1.0);
             let pan = v.pan.clamp(-1.0, 1.0);
-            let angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
-            let sl = s * angle.cos();
-            let sr = s * angle.sin();
+            let (sl, sr, mono) = if stereo {
+                let g = vl * fader * arr * duck_gain;
+                let gr = vr * fader * arr * duck_gain;
+                let (bl, br) = if pan > 0.0 {
+                    (1.0 - pan, 1.0)
+                } else {
+                    (1.0, 1.0 + pan)
+                };
+                (g * bl, gr * br, (g + gr) * 0.5)
+            } else {
+                // Keep the historical mono arithmetic order bit-for-bit.
+                let s = vl * fader * arr * duck_gain;
+                let angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                (s * angle.cos(), s * angle.sin(), s)
+            };
             if let Some(list) = stems.as_mut() {
                 list.push((ti, sl, sr));
             }
-            l += sl;
-            r += sr;
-            send_d += s * v.send_delay;
-            send_r += s * v.send_rev;
+            let needs_fx = {
+                let pp = &self.patch.tracks[ti].params;
+                pp.eq_low.abs() > 1e-4 || pp.eq_high.abs() > 1e-4 || pp.comp > 0.001
+            };
+            if needs_fx && ti < self.track_l.len() {
+                self.track_l[ti] += sl;
+                self.track_r[ti] += sr;
+            } else {
+                l += sl;
+                r += sr;
+            }
+            send_d += mono * v.send_delay;
+            send_r += mono * v.send_rev;
+            send_c += mono * v.send_conv;
             if ti < self.amp_acc.len() {
-                self.amp_acc[ti] += s.abs();
+                self.amp_acc[ti] += mono.abs();
             }
         }
 
-        // Buses.
-        let delay_time = (0.1875 * spb) as f32;
+        // Per-track mix bus: shelves and a gentle compressor, then sum.
+        for ti in 0..n_tracks {
+            let mut lft = self.track_l[ti];
+            let mut rgt = self.track_r[ti];
+            if lft == 0.0 && rgt == 0.0 {
+                continue;
+            }
+            let p = &self.patch.tracks[ti].params;
+            if !(p.eq_low.abs() > 1e-4 || p.eq_high.abs() > 1e-4 || p.comp > 0.001) {
+                continue;
+            }
+            if p.eq_low.abs() > 1e-4 || p.eq_high.abs() > 1e-4 {
+                let lo_k = 10f32.powf(p.eq_low / 20.0) - 1.0;
+                let hi_k = 10f32.powf(p.eq_high / 20.0) - 1.0;
+                let low = lft - self.trk_lo_l[ti].hp(lft, 120.0, self.sr);
+                let high = self.trk_hi_l[ti].hp(lft, 8000.0, self.sr);
+                lft += low * lo_k + high * hi_k;
+                let low = rgt - self.trk_lo_r[ti].hp(rgt, 120.0, self.sr);
+                let high = self.trk_hi_r[ti].hp(rgt, 8000.0, self.sr);
+                rgt += low * lo_k + high * hi_k;
+            }
+            if p.comp > 0.001 {
+                let det = lft.abs().max(rgt.abs());
+                let thr = 0.22;
+                let target = if det > thr { (thr / det).sqrt() } else { 1.0 };
+                let atk = (-1.0 / (self.sr * 0.008)).exp();
+                let rel = (-1.0 / (self.sr * 0.15)).exp();
+                let cg = &mut self.trk_comp[ti];
+                let coef = if target < *cg { atk } else { rel };
+                *cg = target + (*cg - target) * coef;
+                let gcomp = 1.0 - p.comp * (1.0 - *cg);
+                let makeup = 1.0 + p.comp * 0.35;
+                lft *= gcomp * makeup;
+                rgt *= gcomp * makeup;
+            }
+            l += lft;
+            r += rgt;
+        }
+
+        // Buses: syncable delay, algorithmic reverb send and convolution send.
+        let delay_beats = self.patch.delay_sync.unwrap_or(0.1875);
+        let delay_time = (delay_beats * spb) as f32;
         let (dl, dr) = self
             .delay
             .process(send_d * 0.6, send_d * 0.6, delay_time, 0.45, self.sr);
@@ -799,6 +1113,11 @@ impl Engine {
         let (rl, rr) = self.reverb.process(send_r * 0.5, send_r * 0.5);
         l += rl;
         r += rr;
+        if let Some(conv) = self.conv.as_mut() {
+            let (cl, cr) = conv.process(send_c * 0.5, send_c * 0.5);
+            l += cl;
+            r += cr;
+        }
 
         let muted = self.shared.muted.load(Ordering::Relaxed);
         let mut master = self.patch.master as f32;
@@ -950,11 +1269,24 @@ impl Engine {
                 } else {
                     trk.vel[idx % trk.vel.len()]
                 };
+                let slice = if !trk.slices.is_empty() {
+                    trk.slices[idx % trk.slices.len()].max(0) as usize
+                } else if trk.params.sample_cuts.len() >= 2 {
+                    idx % (trk.params.sample_cuts.len() - 1)
+                } else if trk.params.slice_count > 0 {
+                    idx % trk.params.slice_count.max(1) as usize
+                } else {
+                    0
+                };
+                let rr = rt.rr;
+                rt.rr = rr.wrapping_add(1);
                 self.trig_buf.push(Trigger {
                     track: ti,
                     deg,
                     accent: step.accent * vel,
                     delay_s: jitter,
+                    slice,
+                    rr,
                 });
                 if ti < self.hit_flag.len() {
                     self.hit_flag[ti] = 1.0;
@@ -998,9 +1330,16 @@ impl Engine {
         } else {
             0.0
         };
+        let sample = if p.samples.is_empty() {
+            None
+        } else {
+            Some(p.samples[tr.rr % p.samples.len()].clone())
+        };
+        let is_sample = sample.is_some();
         let mut last_hz = 0.0;
-        if p.drum == Some(Drum::Kick) && self.kick_env < 1.0 {
-            // The sidechain key: every kick re-arms the duck envelope.
+        if (p.drum == Some(Drum::Kick) || p.pump) && self.kick_env < 1.0 {
+            // The sidechain key: every kick (synth or sampled with `pump 1`)
+            // re-arms the duck envelope.
             self.kick_env = 1.0;
         }
 
@@ -1039,29 +1378,83 @@ impl Engine {
             v.lfo_depth = p.lfo_depth;
             v.lfo_cut = p.lfo_cut;
             v.lfo_phase = self.rng.unipolar();
+            v.lfo_shape = p.lfo_shape;
+            v.lfo_rand = phases[3] * 2.0 - 1.0;
             v.cut_set = p.cut_set;
-            v.sample = p.sample.clone();
+            v.sample = sample.clone();
             v.looped = p.loop_sample;
+            v.sample_start = 0.0;
+            v.sample_end = 0.0;
             v.pos = 0.0;
-            v.step = p
-                .sample
-                .as_ref()
-                .map(|s| (s.rate / self.sr) as f64 * midi_pitch(semis) as f64)
-                .unwrap_or(1.0);
+            v.step = 1.0;
+            if let Some(smp) = &sample {
+                let total = smp.data.len() as f64;
+                let off = p.sample_offset.clamp(0.0, 1.0) as f64 * total;
+                let span = (p.sample_span.clamp(0.001, 1.0) as f64 * total)
+                    .min((total - off).max(1.0))
+                    .max(1.0);
+                let (start, end) = if p.sample_cuts.len() >= 2 {
+                    let nc = p.sample_cuts.len() - 1;
+                    let si = tr.slice % nc;
+                    let a = p.sample_cuts[si].clamp(0.0, 1.0) as f64;
+                    let b = p.sample_cuts[si + 1].clamp(0.0, 1.0) as f64;
+                    let s0 = off + span * a;
+                    let s1 = off + span * b;
+                    (s0, s1.max(s0 + 1.0).min(total))
+                } else {
+                    let nslices = p.slice_count.max(1) as usize;
+                    let each = span / nslices as f64;
+                    let si = tr.slice % nslices;
+                    let s0 = off + si as f64 * each;
+                    (s0, (s0 + each).min(total).max(s0 + 1.0))
+                };
+                v.sample_start = start;
+                v.sample_end = end;
+                v.pos = start;
+                v.step = (smp.rate / self.sr) as f64 * midi_pitch(semis) as f64;
+            }
             v.glide_from = glide_from;
             v.glide_dur = p.glide;
             v.glide_t = 0.0;
             last_hz = freq;
             v.send_delay = p.send_delay;
             v.send_rev = p.send_rev;
-            v.env = Adsr::new(p.attack, p.decay, p.sustain, p.release);
+            v.send_conv = p.send_conv;
+            // Samples play transparently by default; an explicit ADSR shapes them.
+            v.env = if is_sample && !p.env_set {
+                Adsr::new(0.0005, 0.001, 1.0, 0.02)
+            } else {
+                Adsr::new(p.attack, p.decay, p.sustain, p.release)
+            };
             v.env.gate_on();
             v.filt = Svf::default();
+            v.filt_r = Svf::default();
             v.hp = Onepole::default();
+            v.fmt = [Svf::default(); 3];
+            v.crush_level = p.crush;
+            v.crush_phase = 0.0;
+            v.crush_held = 0.0;
+            v.crush_phase_r = 0.0;
+            v.crush_held_r = 0.0;
+            v.chorus = p.chorus;
+            v.chorus_phase = self.rng.unipolar();
+            v.chorus_phase_r = phases[2];
+            if p.chorus > 0.0 {
+                v.chorus_buf.iter_mut().for_each(|s| *s = 0.0);
+                v.chorus_buf_r.iter_mut().for_each(|s| *s = 0.0);
+                v.chorus_pos = 0;
+                v.chorus_pos_r = 0;
+            }
             v.rng = Rng::new(seed);
             v.t = 0.0;
             v.delay = tr.delay_s;
-            v.len = (len_beats * spb) as f32;
+            // A one-shot sample plays to its end unless `len` or `loop 1` asks
+            // for a gate; looped samples are gated by the note length.
+            v.len = if is_sample && p.len.is_none() && !p.loop_sample {
+                f32::INFINITY
+            } else {
+                (len_beats * spb) as f32
+            };
             v.gate_done = false;
 
             // Automation wins over the patch for the life of a ramp.
@@ -1078,12 +1471,38 @@ impl Engine {
                     // Gains are mix-time faders (see `update_faders`), so a
                     // fade stays smooth even on a note held across it.
                     Param::Gain => {}
-                    Param::Cutoff => v.cut = val,
+                    Param::Cutoff => {
+                        v.cut = val;
+                        v.cut_set = true;
+                    }
                     Param::Res => v.res = val.clamp(0.0, 1.0),
                     Param::Pan => v.pan = val.clamp(-1.0, 1.0),
                     Param::Fenv => v.fenv = val,
                     Param::SendDelay => v.send_delay = val.clamp(0.0, 1.0),
                     Param::SendRev => v.send_rev = val.clamp(0.0, 1.0),
+                    Param::SendConv => v.send_conv = val.clamp(0.0, 1.0),
+                    Param::Lfo => v.lfo_hz = val.clamp(0.0, 20.0),
+                    Param::LfoDepth => v.lfo_depth = val.clamp(-24.0, 24.0),
+                    Param::LfoCut => v.lfo_cut = val.clamp(0.0, 6.0),
+                    Param::Drive => v.drive = val.clamp(0.0, 8.0),
+                    Param::Glide => v.glide_dur = val.clamp(0.0, 2.0),
+                    Param::Pitch => {
+                        let semis = semis + val;
+                        v.freq = (root * midi_pitch(semis)).clamp(8.0, 18000.0);
+                        if let Some(smp) = &v.sample {
+                            v.step = (smp.rate / self.sr) as f64 * midi_pitch(semis) as f64;
+                        }
+                    }
+                    Param::Crush => v.crush_level = val.clamp(0.0, 1.0),
+                    Param::Chorus => {
+                        if v.chorus <= 0.0 && val > 0.0 {
+                            v.chorus_buf.iter_mut().for_each(|s| *s = 0.0);
+                            v.chorus_buf_r.iter_mut().for_each(|s| *s = 0.0);
+                            v.chorus_pos = 0;
+                            v.chorus_pos_r = 0;
+                        }
+                        v.chorus = val.clamp(0.0, 1.0);
+                    }
                     Param::Master => {}
                 }
             }
@@ -1140,6 +1559,15 @@ impl Engine {
         }
         if self.arrange_gain.len() != n {
             self.arrange_gain.resize(n, 1.0);
+        }
+        if self.track_l.len() != n {
+            self.track_l.resize(n, 0.0);
+            self.track_r.resize(n, 0.0);
+            self.trk_lo_l.resize(n, Onepole::default());
+            self.trk_lo_r.resize(n, Onepole::default());
+            self.trk_hi_l.resize(n, Onepole::default());
+            self.trk_hi_r.resize(n, Onepole::default());
+            self.trk_comp.resize(n, 1.0);
         }
         for i in 0..n {
             let name = self.patch.tracks[i].name.as_str();
@@ -1209,6 +1637,7 @@ impl Engine {
                 base_time: (k - step as i64) as f64 * s,
                 last_deg: old.map(|r| r.last_deg).unwrap_or(0),
                 last_hz: old.map(|r| r.last_hz).unwrap_or(0.0),
+                rr: old.map(|r| r.rr).unwrap_or(0),
             });
         }
         self.track_rt = rt;
@@ -1221,13 +1650,23 @@ impl Engine {
         self.arrange_gain = vec![1.0; n];
         self.track_faders = vec![1.0; n];
         self.track_duck = vec![0.0; n];
+        self.track_l = vec![0.0; n];
+        self.track_r = vec![0.0; n];
+        self.trk_lo_l = vec![Onepole::default(); n];
+        self.trk_lo_r = vec![Onepole::default(); n];
+        self.trk_hi_l = vec![Onepole::default(); n];
+        self.trk_hi_r = vec![Onepole::default(); n];
+        self.trk_comp = vec![1.0; n];
         if let Ok(mut g) = self.shared.meters.lock() {
             *g = meters.clone();
         }
         self.meters = meters;
         // A new song brings its own moves; old ones would be absolute beats
-        // from another arrangement.
+        // from another arrangement. The same goes for a convolution IR.
         self.ramps = automation_ramps(&patch);
+        self.conv = patch.ir.as_ref().map(|ir| {
+            ConvReverb::new(&ir.data, ir.data_r.as_deref(), ir.rate, self.sr)
+        });
         // Keep the shared view in step: the UI and the cue/scene logic read it.
         if let Ok(mut slot) = self.shared.patch.lock() {
             *slot = Some(patch.clone());
@@ -1597,6 +2036,377 @@ stage { shader bars
         assert!(shared.swaps.load(Ordering::Relaxed) == 1, "patch swapped");
         assert_eq!(engine.patch().bpm, 140.0);
         assert!(peak > 0.02, "still sounding after swap, peak={peak}");
+    }
+
+    fn sine_wav(path: &std::path::Path, amp: f32, secs: f32, hz: f32) {
+        let sr = 48000u32;
+        let n = (secs * sr as f32) as usize;
+        let mut v = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            let t = i as f32 / sr as f32;
+            let s = (std::f32::consts::TAU * hz * t).sin() * amp;
+            v.push(s);
+            v.push(s);
+        }
+        crate::wav::write_wav(path, &v, sr, 2).unwrap();
+    }
+
+    fn noise_wav(path: &std::path::Path, amp: f32, secs: f32) {
+        let sr = 48000u32;
+        let n = (secs * sr as f32) as usize;
+        let mut rng = Rng::new(12345);
+        let mut v = Vec::with_capacity(n * 2);
+        for _ in 0..n {
+            let s = rng.bipolar() * amp;
+            v.push(s);
+            v.push(s);
+        }
+        crate::wav::write_wav(path, &v, sr, 2).unwrap();
+    }
+
+    fn mono(buf: &[f32]) -> Vec<f32> {
+        buf.chunks(2).map(|c| (c[0] + c[1]) * 0.5).collect()
+    }
+
+    fn rms_at(x: &[f32], sr: f32, a: f32, b: f32) -> f32 {
+        let i = (a * sr) as usize;
+        let j = ((b * sr) as usize).min(x.len());
+        if j <= i {
+            return 0.0;
+        }
+        let s: f32 = x[i..j].iter().map(|v| v * v).sum();
+        (s / (j - i) as f32).sqrt()
+    }
+
+    fn peak_at(x: &[f32], sr: f32, a: f32, b: f32) -> f32 {
+        let i = (a * sr) as usize;
+        let j = ((b * sr) as usize).min(x.len());
+        x[i..j.min(x.len())].iter().fold(0.0f32, |m, v| m.max(v.abs()))
+    }
+
+    fn bright_at(x: &[f32], sr: f32, a: f32, b: f32) -> f32 {
+        let i = (a * sr) as usize;
+        let j = ((b * sr) as usize).min(x.len());
+        if j <= i + 1 {
+            return 0.0;
+        }
+        let s: f32 = x[i..j].windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+        (s / (j - i - 1) as f32).sqrt()
+    }
+
+    #[test]
+    fn sample_gate_env_and_filter_shape_the_playback() {
+        let dir = std::env::temp_dir().join("algorust-engine-sample-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone = dir.join("tone.wav");
+        sine_wav(&tone, 0.5, 1.0, 440.0);
+        let tpath = tone.to_string_lossy();
+        let make = |extra: &str| {
+            patch::compile(&format!(
+                "bpm 120\nmaster 0.8\ntrack s {{\n  sample \"{tpath}\"\n  seq \"x\"\n  step 1/1\n  gain 0.8\n{extra}}}\n"
+            ))
+            .unwrap()
+        };
+        let sr = 48000.0;
+        let (open, _) = render_offline(make(""), 0.6, sr);
+        let (gated, _) = render_offline(make("  len 1/16\n  attack 0.001\n  release 0.01\n"), 0.6, sr);
+        let open_m = mono(&open);
+        let gated_m = mono(&gated);
+        assert!(
+            rms_at(&open_m, sr, 0.40, 0.50) > 0.05,
+            "an ungated one-shot should still be ringing at 0.4s"
+        );
+        assert!(
+            rms_at(&gated_m, sr, 0.40, 0.50) < 0.02,
+            "`len` + release should have closed the sample: {:.4}",
+            rms_at(&gated_m, sr, 0.40, 0.50)
+        );
+
+        // Filtering: a cutoff on a sample track low-passes it like a synth.
+        let noise = dir.join("noise.wav");
+        noise_wav(&noise, 0.4, 0.5);
+        let npath = noise.to_string_lossy();
+        let filtered = |cut: f32| {
+            patch::compile(&format!(
+                "bpm 120\nmaster 0.8\ntrack s {{\n  sample \"{npath}\"\n  seq \"x\"\n  step 1/1\n  cutoff {cut}\n  res 0.2\n  gain 0.8\n}}\n"
+            ))
+            .unwrap()
+        };
+        let (lo, _) = render_offline(filtered(200.0), 0.4, sr);
+        let (hi, _) = render_offline(filtered(12000.0), 0.4, sr);
+        let lo_b = bright_at(&mono(&lo), sr, 0.05, 0.30);
+        let hi_b = bright_at(&mono(&hi), sr, 0.05, 0.30);
+        assert!(
+            hi_b > lo_b * 3.0,
+            "cutoff 200 should remove the highs: low {lo_b:.4} high {hi_b:.4}"
+        );
+    }
+
+    #[test]
+    fn sample_slices_pick_the_requested_region() {
+        let dir = std::env::temp_dir().join("algorust-engine-sample-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("slices.wav");
+        // Four 0.2 s slices, each a 1 kHz tone at double the amplitude of the last.
+        let sr = 48000u32;
+        let amps = [0.1f32, 0.2, 0.4, 0.8];
+        let seg = (0.2 * sr as f32) as usize;
+        let mut v = Vec::new();
+        for a in amps {
+            for i in 0..seg {
+                let t = i as f32 / sr as f32;
+                let s = (std::f32::consts::TAU * 1000.0 * t).sin() * a;
+                v.push(s);
+                v.push(s);
+            }
+        }
+        crate::wav::write_wav(&path, &v, sr, 2).unwrap();
+        let src = format!(
+            "bpm 120\nmaster 0.8\ntrack s {{\n  sample \"{}\"\n  slice 4\n  slices \"3 2 1 0\"\n  seq \"xxxx\"\n  step 1/4\n  gain 0.5\n}}\n",
+            path.display()
+        );
+        let p = patch::compile(&src).unwrap();
+        let (buf, _) = render_offline(p, 2.1, 48000.0);
+        let x = mono(&buf);
+        let peaks: Vec<f32> = (0..4)
+            .map(|k| peak_at(&x, 48000.0, k as f32 * 0.5 + 0.01, k as f32 * 0.5 + 0.15))
+            .collect();
+        assert!(
+            peaks[0] > peaks[1] * 1.4 && peaks[1] > peaks[2] * 1.4 && peaks[2] > peaks[3] * 1.4,
+            "slices 3,2,1,0 should fall in amplitude: {peaks:?}"
+        );
+    }
+
+    #[test]
+    fn sample_banks_round_robin_and_velocity_scale_samples() {
+        let dir = std::env::temp_dir().join("algorust-engine-sample-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lo = dir.join("lo.wav");
+        let hi = dir.join("hi.wav");
+        sine_wav(&lo, 0.2, 0.5, 1000.0);
+        sine_wav(&hi, 0.8, 0.5, 1000.0);
+        let bank = format!(
+            "bpm 120\nmaster 0.8\ntrack s {{\n  sample \"{}\"\n  sample \"{}\"\n  seq \"xx\"\n  step 1/4\n  len 1/8\n  attack 0.001\n  release 0.02\n  gain 0.5\n}}\n",
+            lo.display(),
+            hi.display()
+        );
+        let p = patch::compile(&bank).unwrap();
+        let (buf, _) = render_offline(p, 0.95, 48000.0);
+        let x = mono(&buf);
+        let first = peak_at(&x, 48000.0, 0.01, 0.20);
+        let second = peak_at(&x, 48000.0, 0.51, 0.70);
+        assert!(
+            second > first * 2.5,
+            "round-robin should alternate lo/hi samples: first {first:.3} second {second:.3}"
+        );
+
+        let vel = format!(
+            "bpm 120\nmaster 0.8\ntrack s {{\n  sample \"{}\"\n  seq \"xx\"\n  step 1/4\n  len 1/8\n  vel \"1 0.25\"\n  attack 0.001\n  release 0.02\n  gain 0.5\n}}\n",
+            hi.display()
+        );
+        let vp = patch::compile(&vel).unwrap();
+        let (vbuf, _) = render_offline(vp, 0.95, 48000.0);
+        let vx = mono(&vbuf);
+        let loud = peak_at(&vx, 48000.0, 0.01, 0.20);
+        let soft = peak_at(&vx, 48000.0, 0.51, 0.70);
+        assert!(
+            loud > soft * 2.5,
+            "velocity should scale samples: loud {loud:.3} soft {soft:.3}"
+        );
+    }
+
+    #[test]
+    fn a_sampled_kick_with_pump_drives_the_sidechain() {
+        let dir = std::env::temp_dir().join("algorust-engine-sample-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let kick = dir.join("kick.wav");
+        sine_wav(&kick, 0.6, 0.06, 300.0);
+        let src = |pump: &str| {
+            format!(
+                "bpm 120\nmaster 0.8\ntrack kick {{\n  sample \"{}\"\n  seq \"x\"\n  step 1/1\n  gain 0.6\n{pump}}}\ntrack bass {{\n  osc sine\n  seq \"xxxxxxxxxxxxxxxx\"\n  step 1/16\n  notes \"0\"\n  len 1/16\n  gain 1.2\n  duck 0.85\n}}\n",
+                kick.display()
+            )
+        };
+        let energy = |pump: &str| {
+            let p = patch::compile(&src(pump)).unwrap();
+            let (buf, _) = render_offline(p, 4.5, 48000.0);
+            let x = mono(&buf);
+            let mut s = 0.0f64;
+            let mut n = 0;
+            for bar in 0..2 {
+                let start = bar * 96_000 + 960;
+                for v in &x[start..(start + 2880).min(x.len())] {
+                    s += (*v as f64) * (*v as f64);
+                    n += 1;
+                }
+            }
+            (s / n as f64).sqrt()
+        };
+        let dry = energy("");
+        let pumped = energy("  pump 1\n");
+        assert!(
+            pumped < dry * 0.85,
+            "a pumped sample kick should duck the bass: dry {dry:.4} pumped {pumped:.4}"
+        );
+    }
+
+    #[test]
+    fn convolution_ir_replaces_the_reverb_bus() {
+        let dir = std::env::temp_dir().join("algorust-engine-sample-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ir_path = dir.join("ir.wav");
+        // Short decaying noise IR, same format the loader expects.
+        let sr = 48000u32;
+        let n = sr as usize / 2;
+        let mut rng = Rng::new(777);
+        let mut v = Vec::new();
+        for i in 0..n {
+            let t = i as f32 / sr as f32;
+            let s = rng.bipolar() * (-t / 0.12).exp() * 0.5;
+            v.push(s);
+            v.push(s); // stereo file, loader downmixes
+        }
+        crate::wav::write_wav(&ir_path, &v, sr, 2).unwrap();
+        let base = r#"
+bpm 120
+master 0.8
+track lead {
+  osc saw
+  seq "x..."
+  step 1/4
+  len 1/16
+  conv 0.9
+  gain 0.6
+}
+"#;
+        let dry = patch::compile(base).unwrap();
+        assert!(dry.ir.is_none());
+        let with = patch::compile(&format!("ir \"{}\"\n{base}", ir_path.display())).unwrap();
+        assert!(with.ir.is_some(), "the ir global loads the impulse response");
+        let (a, _) = render_offline(dry, 1.6, 48000.0);
+        let (b, _) = render_offline(with, 1.6, 48000.0);
+        assert!(b.iter().all(|v| v.is_finite()), "convolution output is finite");
+        let diff: f32 = a
+            .iter()
+            .zip(b.iter())
+            .map(|(x, y)| (x - y).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        assert!(diff > 0.01, "convolution should change the reverb: diff {diff}");
+
+        let bad = patch::compile("ir \"does-not-exist.wav\"\ntrack a { seq \"x\" sound hat }");
+        assert!(bad.is_err(), "a missing IR is a compile error");
+    }
+
+    #[test]
+    fn stereo_samples_play_left_and_right_separately() {
+        let dir = std::env::temp_dir().join("algorust-engine-sample-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("stereo.wav");
+        let sr = 48000u32;
+        let n = sr as usize / 2;
+        let mut v = Vec::new();
+        for i in 0..n {
+            let t = i as f32 / sr as f32;
+            let s = (std::f32::consts::TAU * 440.0 * t).sin();
+            v.push(s * 0.6);
+            v.push(s * 0.1);
+        }
+        crate::wav::write_wav(&path, &v, sr, 2).unwrap();
+        let src = format!(
+            "bpm 120\nmaster 0.8\ntrack s {{\n  sample \"{}\"\n  seq \"x\"\n  step 1/1\n  gain 0.5\n}}\n",
+            path.display()
+        );
+        let p = patch::compile(&src).unwrap();
+        let (buf, _) = render_offline(p, 0.4, 48000.0);
+        let l: f32 = buf.iter().step_by(2).map(|v| v * v).sum::<f32>().sqrt();
+        let r: f32 = buf.iter().skip(1).step_by(2).map(|v| v * v).sum::<f32>().sqrt();
+        assert!(l > r * 2.5, "left should be the louder channel: L {l:.3} R {r:.3}");
+    }
+
+    #[test]
+    fn track_compressor_and_eq_run_cleanly() {
+        let src = r#"
+bpm 120
+master 0.8
+track bass {
+  osc saw
+  seq "xxxxxxxxxxxxxxxx"
+  step 1/16
+  len 1/16
+  gain 0.9
+  eq_low 4
+  eq_high 3
+  comp 0.8
+}
+"#;
+        let p = patch::compile(src).unwrap();
+        let (buf, _) = render_offline(p, 1.0, 48000.0);
+        assert!(buf.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+        let peak = buf.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.02, "still sounds after comp/EQ: peak {peak:.4}");
+    }
+
+    #[test]
+    fn new_automation_targets_and_lfo_shapes_compile_and_run() {
+        let src = r#"
+bpm 128
+master 0.8
+track a {
+  osc saw
+  seq "x.x.x.x."
+  step 1/8
+  lfo 3
+  lfo_depth 2
+  lfo_cut 0.5
+  lfo_shape random
+  drive 0.5
+  crush 0.2
+  chorus 0.3
+  gain 0.5
+}
+automate {
+  bars "0-4 drive 0 -> 4"
+  bars "0-4 pitch 0 -> 12"
+  bars "0-4 lfo_depth 0.5 -> 4"
+  bars "0-4 lfo_cut 0 -> 1.5"
+  bars "0-4 crush 0 -> 0.6"
+  bars "0-4 chorus 0 -> 0.5"
+  bars "0-4 conv 0 -> 0.4"
+}
+"#;
+        let p = patch::compile(src).unwrap();
+        assert_eq!(p.tracks[0].params.lfo_shape, crate::patch::LfoShape::Random);
+        let (buf, _) = render_offline(p, 1.0, 48000.0);
+        assert!(buf.iter().all(|v| v.is_finite()));
+        let peak = buf.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.01, "peak {peak:.4}");
+    }
+
+    #[test]
+    fn vox_crush_and_chorus_render_cleanly() {
+        let src = r#"
+bpm 120
+master 0.8
+track v {
+  osc vox
+  seq "x.x.x.x."
+  step 1/8
+  notes "0 2 4 2"
+  len 1/8
+  cutoff 900
+  res 0.5
+  chorus 0.4
+  crush 0.2
+  gain 0.5
+}
+"#;
+        let p = patch::compile(src).unwrap();
+        let (buf, _) = render_offline(p, 1.5, 48000.0);
+        let x = mono(&buf);
+        let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(x.iter().all(|v| v.is_finite()), "no NaN/inf");
+        assert!(peak > 0.02, "the formant voice should sound: peak {peak:.4}");
     }
 }
 

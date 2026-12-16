@@ -44,11 +44,13 @@ cargo build --release
 
 `play` and `serve` open your default output device at its native sample rate. `render` and `auto --out` are offline and deterministic.
 
-Bundled patches: `acid`, `breaks`, `hypnotic`, `rave`, `firestarter`, `breathe` (`algorust demo <name>` prints them).
+Bundled patches: `acid`, `breaks`, `hypnotic`, `rave`, `firestarter`, `breathe`, `iron` (`algorust demo <name>` prints them).
 
 `examples/firestarter.pls` is a full song, not a loop: 96 bars at 141 bpm with a written arrangement, a distorted 16th-note riff, a wah layer, a drone, sirens and a gated chorus snare — a study of the Prodigy production, with an original riff in the same key and rhythm family.
 
 `examples/breathe.pls` is the companion piece: 132 bpm, a half-time break, a sub-bass riff walking down the scale, a wah-filtered chord stab, and a filtered intro built from duplicate tracks with `cutoff` set on the drums.
+
+`examples/iron_pendulum.pls` is the crossover: **Prodigy x Pendulum** at 174 bpm, 104 bars over a 4-bar F#m - D - A - E progression: filtered intro → build → two-step drum & bass drop with a soaring supersaw lead hook → half-time Prodigy break with distorted riff, hoover stabs and siren → second drop → 4-on-the-floor rave bridge → breakdown with a 32nd snare roll → final drop → half-time coda → filtered outro. Every synthesized drum is layered with CC0 one-shots and round-robin banks from Sample Pi, an amen break runs under the drops, a 136.9 bpm source break is WSOLA-stretched to 174 and auto-sliced on its transients, and CC0 vocal shouts, tom fills, reverse-cymbal swells, bitcrushed arp, chorused pad, formant vocal chops, stereo convolution + algorithmic reverb, vinyl hiss, dark whoosh, sub boom and per-track EQ/compressor fill out the mix (see `samples/iron/CREDITS.md`).
 
 ---
 
@@ -70,7 +72,7 @@ root 55           # Hz of degree 0 (55 = A1)
 
 ```pulse
 inst acid {
-  osc saw            # sine saw square tri supersaw fm noise
+  osc saw            # sine saw square tri supersaw fm noise vox
   unison 3           # stacked voices (1..8)
   detune 0.15        # semitone spread between them
   cutoff 380         # filter Hz
@@ -390,12 +392,30 @@ automate {
 
 Every `automate` line becomes an absolute, beat-timed ramp, so it survives hot-swaps and loops exactly with the song. This replaces the trick of duplicating a track to get a filtered copy: Breathe used to carry `kick_lp` and `bass_lp`, and now carries one kick and one bass with automation.
 
+### Convolution reverb and two reverb buses
+
+`ir "samples/iron/plate_ir.wav"` (top level) loads a convolution reverb impulse
+response (stereo WAVs keep independent left/right channels; a mono IR gets a
+3 ms stereo offset). The IR is resampled to the engine rate, energy-normalised,
+split into 1024-sample partitions and run as partitioned FFT convolution.
+The algorithmic reverb stays available: send a track with `reverb 0.3` to the
+algorithmic bus, `conv 0.4` to the convolution bus, or both at once. `delay_sync
+0.75` sets the delay bus in beats (dotted 8th) instead of the built-in time.
+
 ### Groove, samples, expression
 
 - `swing 0.56` per track overrides the global swing; `vel "1 .6 1 .8"` sets per-step velocity.
 - `duck 0.5` ducks a track under every kick (90 ms release), so the bass pumps instead of colliding.
 - `glide 0.08` is portamento in seconds, from the last note this track played.
 - `sample "samples/break.wav"` plays a 16-bit WAV (mono or stereo, downmixed) instead of synthesising, with `loop 1` to loop it and `pitch`/`notes` to transpose. Paths resolve from where you run the binary.
+- Samples can be stereo (both channels are played independently through the voice filter/envelope) or mono. Sample voices are shaped like synths: `cutoff`/`res`/`fenv`, ADSR, `len` (gate), `velocity`, `drive`, `crush` and `chorus` all apply to them. `loop 1` loops inside the selected slice, and an explicit `len` gates a one-shot.
+- Repeat `sample` lines to build a round-robin bank; hits cycle through the files. `slice N` divides the sample into N equal slices, `slices "0 2 1 3"` picks a slice per step, and `offset 0.25  span 0.5` plays a fractional region.
+- `stretch 1.25` time-stretches with WSOLA (pitch preserved); `tempo 136.9` stretches a sample from its source BPM to the patch tempo without pitch shift; `autoslice 1` detects transients and slices on them.
+- `conv 0.4` sends a track to the convolution reverb (`ir`), separate from the algorithmic `reverb` send. `comp 0.35`, `eq_low 1.2` and `eq_high 1.5` run a per-track compressor and shelves on the mix bus.
+- `lfo_shape` chooses sine, tri, saw, square or random sample-and-hold for the pitch/filter LFO; `automate` also accepts `drive`, `glide`, `pitch`, `lfo`, `lfo_depth`, `lfo_cut`, `crush`, `chorus` and `conv`.
+- `pump 1` makes any track re-arm the sidechain envelope like a kick — use it on a sampled kick so `duck` still pumps.
+- `crush 0.4` is a bitcrush (lower rate + bit depth), `chorus 0.5` is a per-voice chorus, and `osc vox` is a formant/vocal oscillator (three parallel vowels; `cutoff` shifts them).
+- `step` takes any note value, so `step 1/32` and triplets (`step 1/12`, `step 1/24`) work without extra syntax.
 
 ## Architecture
 
@@ -426,7 +446,7 @@ Design notes:
 ## Tests
 
 ```bash
-cargo test          # 57 tests: language, DSP stability, determinism, HTTP, settings, tempo grid
+cargo test          # unit + e2e: language, DSP, samples, convolution, mix, HTTP, settings, tempo grid
 cargo build --release
 ```
 
@@ -450,9 +470,9 @@ What's actually verified:
 - `serve` binds plain HTTP; `--host 0.0.0.0` on a café network is your call, there's no auth.
 - No MIDI yet — OSC covers controllers and Ableton-style rigs, but MIDI clock in/out is not wired.
 - No time signatures besides 4/4, and no triplets.
-- Samples are 16-bit PCM only, one per track, no slicing or time-stretching; looping is whole-buffer.
+- Samples are 16-bit PCM only. Slicing is either equal-width (`slice N` + `slices`) or transient-detected (`autoslice 1`); `stretch`/`tempo` use WSOLA (time-domain, good for rhythmic material, not phase-vocoder perfect on exposed sustained tones). `loop 1` loops inside the current slice. Effects are per-voice (drive, crush, chorus) plus per-track shelves/compressor; reverb is algorithmic and/or partitioned-FFT convolution (IR up to 4 s).
 - The agent can write a song but cannot *master* one: it has no access to the report.
 
 ## Ideas that would fit next
 
-MIDI clock in/out and Ableton Link (everything already runs off a beat clock), a sample slicer with key-mapped WAVs and time-stretching, user-authored GLSL layers in a stage stack, network jams (several `algorust` instances sharing a patch), DMX/Art-Net for real lights, and giving the report back to the agent so it can iterate on a mix instead of a patch.
+MIDI clock in/out and Ableton Link (everything already runs off a beat clock), key-mapped sample zones, phase-vocoder time-stretching, user-authored GLSL layers in a stage stack, network jams (several `algorust` instances sharing a patch), DMX/Art-Net for real lights, and giving the report back to the agent so it can iterate on a mix instead of a patch.

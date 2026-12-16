@@ -1266,11 +1266,15 @@ const AC_ITEMS = [
   ["decay","track"],["sustain","track"],["release","track"],["duck","track"],["glide","track"],
   ["chance","track"],["humanize","track"],["lfo","track"],["lfo_depth","track"],["lfo_cut","track"],
   ["vel","track"],["sample","track"],["loop","track"],["pitch","track"],
+  ["slice","track"],["slices","track"],["offset","track"],["span","track"],
+  ["pump","track"],["crush","track"],["chorus","track"],["lfo_shape","track"],
+  ["conv","track"],["comp","track"],["stretch","track"],["tempo","track"],["autoslice","track"],
+  ["delay_sync","top"],
   ["shader","stage"],["palette","stage"],["hue","stage"],["flash","stage"],["glow","stage"],
-  ["bars","arrange"],["glue","master"],["ceiling","master"],["eq_low","master"],["eq_high","master"],
+  ["bars","arrange"],["glue","master"],["ceiling","master"],["eq_low","master"],["eq_high","master"],["ir","master"],
   ["euclid","fn"],["chord","fn"],["arp","fn"],
   ["kick","sound"],["snare","sound"],["hat","sound"],["rim","sound"],["clap","sound"],
-  ["tom","sound"],["shaker","sound"],["saw","wave"],["square","wave"],["sine","wave"],
+  ["tom","sound"],["shaker","sound"],["saw","wave"],["square","wave"],["sine","wave"],["vox","wave"],
   ["triangle","wave"],["noise","wave"],["minor","scale"],["major","scale"],["dorian","scale"],
   ["phrygian","scale"],["tunnel","shader"],["grid","shader"],["warp","shader"],
   ["ember","palette"],["ice","palette"],["acid","palette"]
@@ -1397,8 +1401,8 @@ code.addEventListener("keydown", (e) => {
 
 // --- chips: the keys that make sense right here -------------------------
 const CHIPS = {
-  global: ["bpm","scale","root","swing","arrange","automate"],
-  track: ["seq","notes","sound","osc","step","gain","cutoff","res","drive","attack","decay","duck","glide","chance","vel"],
+  global: ["bpm","scale","root","swing","arrange","automate","ir"],
+  track: ["seq","notes","sound","osc","step","gain","cutoff","res","drive","attack","decay","duck","glide","chance","vel","sample","slice","slices","pump","crush","chorus","lfo_shape","conv","comp","tempo"],
   stage: ["shader","palette","hue","flash","glow"],
   automate: ["bars"],
   arrange: ["bars"]

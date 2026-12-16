@@ -796,6 +796,15 @@ fn osc_apply(shared: &Shared, addr: &str, value: f32) {
                 Param::Fenv => t.map(|t| t.params.fenv).unwrap_or(value),
                 Param::SendDelay => t.map(|t| t.params.send_delay).unwrap_or(value),
                 Param::SendRev => t.map(|t| t.params.send_rev).unwrap_or(value),
+                Param::SendConv => t.map(|t| t.params.send_conv).unwrap_or(value),
+                Param::Lfo => t.map(|t| t.params.lfo).unwrap_or(value),
+                Param::LfoDepth => t.map(|t| t.params.lfo_depth).unwrap_or(value),
+                Param::LfoCut => t.map(|t| t.params.lfo_cut).unwrap_or(value),
+                Param::Drive => t.map(|t| t.params.drive).unwrap_or(value),
+                Param::Glide => t.map(|t| t.params.glide).unwrap_or(value),
+                Param::Pitch => t.map(|t| t.params.pitch).unwrap_or(value),
+                Param::Crush => t.map(|t| t.params.crush).unwrap_or(value),
+                Param::Chorus => t.map(|t| t.params.chorus).unwrap_or(value),
             }
         })
         .unwrap_or(value);

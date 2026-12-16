@@ -67,6 +67,9 @@ pub fn osc_sample(wave: Wave, phase: f32, dt: f32) -> f32 {
         Wave::Fm => (phase * std::f32::consts::TAU).sin(),
         Wave::Supersaw => 2.0 * phase - 1.0 - poly_blep(phase, dt),
         Wave::Noise => 0.0,
+        // The formant voice feeds its saw source through three parallel
+        // band-passes in the engine; the raw oscillator is just the saw.
+        Wave::Vox => 2.0 * phase - 1.0 - poly_blep(phase, dt),
     }
 }
 
@@ -462,5 +465,332 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(a.next_u32(), b.next_u32());
         }
+    }
+}
+
+// --- convolution reverb ------------------------------------------------------
+
+/// Radix-2 complex FFT. `inverse` runs the unnormalised inverse and scales by 1/n.
+#[derive(Clone, Copy, Default)]
+struct Complex {
+    re: f32,
+    im: f32,
+}
+
+fn fft(a: &mut [Complex], inverse: bool) {
+    let n = a.len();
+    if n < 2 || !n.is_power_of_two() {
+        return;
+    }
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            a.swap(i, j);
+        }
+    }
+    let mut len = 2usize;
+    while len <= n {
+        let ang = (if inverse { 1.0f32 } else { -1.0f32 }) * std::f32::consts::TAU / len as f32;
+        let wlen = Complex {
+            re: ang.cos(),
+            im: ang.sin(),
+        };
+        let half = len / 2;
+        for start in (0..n).step_by(len) {
+            let mut w = Complex { re: 1.0, im: 0.0 };
+            for k in 0..half {
+                let u = a[start + k];
+                let v = a[start + k + half];
+                let t = Complex {
+                    re: v.re * w.re - v.im * w.im,
+                    im: v.re * w.im + v.im * w.re,
+                };
+                a[start + k] = Complex {
+                    re: u.re + t.re,
+                    im: u.im + t.im,
+                };
+                a[start + k + half] = Complex {
+                    re: u.re - t.re,
+                    im: u.im - t.im,
+                };
+                w = Complex {
+                    re: w.re * wlen.re - w.im * wlen.im,
+                    im: w.re * wlen.im + w.im * wlen.re,
+                };
+            }
+        }
+        len <<= 1;
+    }
+    if inverse {
+        let inv = 1.0 / n as f32;
+        for c in a.iter_mut() {
+            c.re *= inv;
+            c.im *= inv;
+        }
+    }
+}
+
+const CONV_N: usize = 1024;
+const CONV_FFT: usize = CONV_N * 2;
+
+struct ConvChannel {
+    in_buf: [f32; CONV_N],
+    in_pos: usize,
+    /// Ring of the last `parts` input spectra, each CONV_FFT bins.
+    hist: Vec<Complex>,
+    hist_pos: usize,
+    out: [f32; CONV_N],
+    out_pos: usize,
+    tail: [f32; CONV_N],
+    y_spec: Vec<Complex>,
+}
+
+impl ConvChannel {
+    fn new(parts: usize) -> Self {
+        Self {
+            in_buf: [0.0; CONV_N],
+            in_pos: 0,
+            hist: vec![Complex::default(); parts.max(1) * CONV_FFT],
+            hist_pos: 0,
+            out: [0.0; CONV_N],
+            out_pos: CONV_N,
+            tail: [0.0; CONV_N],
+            y_spec: vec![Complex::default(); CONV_FFT],
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32, h: &[Complex], parts: usize) -> f32 {
+        let y = if self.out_pos < CONV_N {
+            let v = self.out[self.out_pos];
+            self.out_pos += 1;
+            v
+        } else {
+            0.0
+        };
+        self.in_buf[self.in_pos] = x;
+        self.in_pos += 1;
+        if self.in_pos >= CONV_N {
+            self.in_pos = 0;
+            self.render_block(h, parts);
+        }
+        y
+    }
+
+    fn render_block(&mut self, h: &[Complex], parts: usize) {
+        let slot = self.hist_pos;
+        let base = slot * CONV_FFT;
+        for i in 0..CONV_N {
+            self.hist[base + i] = Complex {
+                re: self.in_buf[i],
+                im: 0.0,
+            };
+        }
+        for i in CONV_N..CONV_FFT {
+            self.hist[base + i] = Complex::default();
+        }
+        fft(&mut self.hist[base..base + CONV_FFT], false);
+        for y in self.y_spec.iter_mut() {
+            *y = Complex::default();
+        }
+        for k in 0..parts {
+            let src = (slot + parts - k) % parts;
+            let sbase = src * CONV_FFT;
+            let hbase = k * CONV_FFT;
+            for i in 0..CONV_FFT {
+                let x = self.hist[sbase + i];
+                let hk = h[hbase + i];
+                let y = &mut self.y_spec[i];
+                y.re += x.re * hk.re - x.im * hk.im;
+                y.im += x.re * hk.im + x.im * hk.re;
+            }
+        }
+        fft(&mut self.y_spec, true);
+        for i in 0..CONV_N {
+            self.out[i] = self.y_spec[i].re + self.tail[i];
+            self.tail[i] = self.y_spec[i + CONV_N].re;
+        }
+        self.out_pos = 0;
+        self.hist_pos = (slot + 1) % parts;
+    }
+}
+
+/// Partitioned FFT convolution reverb. The impulse response is loaded from a
+/// 16-bit WAV, resampled to the engine rate, energy-normalised and split into
+/// 1024-sample partitions. The right channel uses a 3 ms delayed copy of the
+/// IR so a mono file still gives a wide stereo tail.
+pub struct ConvReverb {
+    parts: usize,
+    h_l: Vec<Complex>,
+    h_r: Vec<Complex>,
+    ch_l: ConvChannel,
+    ch_r: ConvChannel,
+}
+
+impl ConvReverb {
+    /// `ir_r` carries the right channel of a stereo impulse response. When it
+    /// is None the right channel is a 3 ms delayed copy of the left, which
+    /// still gives a mono IR a wide stereo tail.
+    pub fn new(ir_l: &[f32], ir_r: Option<&[f32]>, ir_rate: f32, sr: f32) -> Self {
+        let src_rate = if ir_rate.is_finite() && ir_rate > 1.0 {
+            ir_rate
+        } else {
+            sr
+        };
+        let max_len = (sr * 4.0) as usize;
+        let out_len = ((ir_l.len() as f32 * sr / src_rate).ceil() as usize)
+            .clamp(1, max_len.max(1));
+        let resample = |src: &[f32]| -> Vec<f32> {
+            let mut data = vec![0.0f32; out_len];
+            for (i, v) in data.iter_mut().enumerate() {
+                let pos = i as f64 * src_rate as f64 / sr as f64;
+                let i0 = pos.floor() as usize;
+                if i0 >= src.len() {
+                    break;
+                }
+                let frac = (pos - i0 as f64) as f32;
+                let a = src[i0];
+                let b = if i0 + 1 < src.len() { src[i0 + 1] } else { 0.0 };
+                *v = a * (1.0 - frac) + b * frac;
+            }
+            data
+        };
+        let mut data_l = resample(ir_l);
+        let stereo_r = ir_r.map(resample);
+        let mut data_r = stereo_r.unwrap_or_else(|| data_l.clone());
+        // Energy-normalise with the average channel energy so stereo image is kept.
+        let e_l: f32 = data_l.iter().map(|x| x * x).sum();
+        let e_r: f32 = data_r.iter().map(|x| x * x).sum();
+        let energy = 0.5 * (e_l + e_r);
+        if energy > 1e-12 {
+            let g = 1.0 / energy.sqrt();
+            for v in data_l.iter_mut() {
+                *v *= g;
+            }
+            for v in data_r.iter_mut() {
+                *v *= g;
+            }
+        }
+        let parts = ((out_len + CONV_N - 1) / CONV_N).clamp(1, 200);
+        let delay = ((sr * 0.003) as isize).max(0);
+        let left_is_mono = ir_r.is_none();
+        let mut h_l = vec![Complex::default(); parts * CONV_FFT];
+        let mut h_r = vec![Complex::default(); parts * CONV_FFT];
+        let mut buf = vec![Complex::default(); CONV_FFT];
+        for p in 0..parts {
+            for (i, c) in buf.iter_mut().enumerate() {
+                c.re = 0.0;
+                c.im = 0.0;
+                if i < CONV_N {
+                    let idx = p * CONV_N + i;
+                    if idx < data_l.len() {
+                        c.re = data_l[idx];
+                    }
+                }
+            }
+            fft(&mut buf, false);
+            h_l[p * CONV_FFT..(p + 1) * CONV_FFT].copy_from_slice(&buf);
+
+            for (i, c) in buf.iter_mut().enumerate() {
+                c.re = 0.0;
+                c.im = 0.0;
+                if i < CONV_N {
+                    if left_is_mono {
+                        let idx = (p * CONV_N + i) as isize - delay;
+                        if idx >= 0 && (idx as usize) < data_r.len() {
+                            c.re = data_r[idx as usize] * 0.96;
+                        }
+                    } else {
+                        let idx = p * CONV_N + i;
+                        if idx < data_r.len() {
+                            c.re = data_r[idx];
+                        }
+                    }
+                }
+            }
+            fft(&mut buf, false);
+            h_r[p * CONV_FFT..(p + 1) * CONV_FFT].copy_from_slice(&buf);
+        }
+        Self {
+            parts,
+            h_l,
+            h_r,
+            ch_l: ConvChannel::new(parts),
+            ch_r: ConvChannel::new(parts),
+        }
+    }
+
+    /// One stereo frame. Like `Reverb::process`, the returned pair is the dry
+    /// input plus the wet tail, so the engine can add it to the mix bus.
+    #[inline]
+    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let parts = self.parts;
+        let wl = self.ch_l.process(l, &self.h_l, parts);
+        let wr = self.ch_r.process(r, &self.h_r, parts);
+        (l + wl, r + wr)
+    }
+}
+
+#[cfg(test)]
+mod conv_tests {
+    use super::*;
+
+    #[test]
+    fn convolution_impulse_lands_at_ir_offset_after_block_latency() {
+        let mut ir = vec![0.0f32; 64];
+        ir[10] = 0.5; // energy 0.25 -> normalised to 1.0
+        let mut conv = ConvReverb::new(&ir, None, 48000.0, 48000.0);
+        let n = CONV_N * 2 + 128;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let x = if i == 0 { 1.0 } else { 0.0 };
+            out.push(conv.process(x, x).0);
+        }
+        assert!((out[0] - 1.0).abs() < 1e-4, "dry passes through");
+        let expected = CONV_N + 10;
+        assert!(
+            (out[expected] - 1.0).abs() < 1e-3,
+            "wet impulse at {expected} = {}",
+            out[expected]
+        );
+        let energy: f32 = out.iter().skip(1).map(|v| v * v).sum();
+        assert!(
+            (energy - 1.0).abs() < 0.02,
+            "energy-normalised IR should preserve impulse energy, got {energy}"
+        );
+    }
+
+    #[test]
+    fn stereo_ir_drives_left_and_right_differently() {
+        let mut il = vec![0.0f32; 64];
+        let mut ir = vec![0.0f32; 64];
+        il[10] = 0.5;
+        ir[20] = 0.5;
+        let mut conv = ConvReverb::new(&il, Some(&ir), 48000.0, 48000.0);
+        let n = CONV_N * 2 + 128;
+        let mut out_l = Vec::with_capacity(n);
+        let mut out_r = Vec::with_capacity(n);
+        for i in 0..n {
+            let x = if i == 0 { 1.0 } else { 0.0 };
+            let (l, r) = conv.process(x, x);
+            out_l.push(l);
+            out_r.push(r);
+        }
+        assert!(
+            (out_l[CONV_N + 10] - 1.0).abs() < 1e-3,
+            "left impulse at 10: {}",
+            out_l[CONV_N + 10]
+        );
+        assert!(
+            (out_r[CONV_N + 20] - 1.0).abs() < 1e-3,
+            "right impulse at 20: {}",
+            out_r[CONV_N + 20]
+        );
     }
 }

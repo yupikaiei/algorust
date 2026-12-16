@@ -368,3 +368,172 @@ mod tests {
         assert!(peak_db(&v) <= -0.4, "peaks must be under the ceiling");
     }
 }
+
+/// Extra mix analysis for `render --analyze`: stereo image, six-band balance,
+/// a compact ASCII spectrogram, loudness versus a target/reference, and notes.
+pub fn analyze(
+    patch: &Patch,
+    samples: &[f32],
+    sr: f32,
+    seconds: f64,
+    target_lufs: f32,
+    ref_lufs: Option<f32>,
+) -> String {
+    let mut s = String::new();
+    let n = samples.len() / 2;
+    if n == 0 {
+        return "  analysis: empty render\n".into();
+    }
+    let lufs = lufs(samples, sr);
+    let pk = peak_db(samples);
+    let rms = db(rms_of(samples));
+    let mut l2 = 0.0f64;
+    let mut r2 = 0.0f64;
+    let mut lr = 0.0f64;
+    let mut mid2 = 0.0f64;
+    let mut side2 = 0.0f64;
+    let mut dc_l = 0.0f64;
+    let mut dc_r = 0.0f64;
+    for i in 0..n {
+        let l = samples[2 * i] as f64;
+        let r = samples[2 * i + 1] as f64;
+        l2 += l * l;
+        r2 += r * r;
+        lr += l * r;
+        let m = 0.5 * (l + r);
+        let sd = 0.5 * (l - r);
+        mid2 += m * m;
+        side2 += sd * sd;
+        dc_l += l;
+        dc_r += r;
+    }
+    let corr = if l2 > 1e-12 && r2 > 1e-12 {
+        lr / (l2.sqrt() * r2.sqrt())
+    } else {
+        0.0
+    };
+    let width_db = if mid2 > 1e-12 && side2 > 1e-12 {
+        10.0 * (side2 / mid2).log10()
+    } else {
+        -120.0
+    };
+    s.push_str("  analysis\n");
+    s.push_str(&format!(
+        "  rms {:.1} dB · peak {:.1} dBFS · crest {:.1} dB · integrated {:.1} LUFS\n",
+        rms, pk, pk - rms, lufs
+    ));
+    s.push_str(&format!(
+        "  stereo: correlation {:+.2} · side/mid {:.1} dB · balance L/R {:+.1} dB · DC {:+.4}/{:.4}\n",
+        corr,
+        width_db,
+        10.0 * ((l2 + 1e-12) / (r2 + 1e-12)).log10(),
+        dc_l / n as f64,
+        dc_r / n as f64
+    ));
+    s.push_str(&format!(
+        "  loudness: target {:.1} LUFS (delta {:+.1} LU) · ",
+        target_lufs,
+        lufs - target_lufs
+    ));
+    match ref_lufs {
+        Some(r) => s.push_str(&format!(
+            "reference {:.1} LUFS (delta {:+.1} LU)\n",
+            r,
+            lufs - r
+        )),
+        None => s.push_str("no reference WAV given\n"),
+    }
+    if lufs - target_lufs > 1.0 {
+        s.push_str("  · hotter than the target: lower master or use --lufs\n");
+    } else if target_lufs - lufs > 1.5 {
+        s.push_str("  · quieter than the target: raise master or use --lufs\n");
+    }
+    if corr < 0.0 {
+        s.push_str("  · stereo correlation is negative — check mono compatibility\n");
+    }
+    let bands = [
+        ("sub 20-60", 20.0, 60.0),
+        ("bass 60-150", 60.0, 150.0),
+        ("lowmid 150-400", 150.0, 400.0),
+        ("mid 400-1.5k", 400.0, 1500.0),
+        ("highmid 1.5-6k", 1500.0, 6000.0),
+        ("air 6-16k", 6000.0, 16000.0),
+    ];
+    s.push_str("  spectral balance (RMS dB):\n");
+    for (name, lo, hi) in bands {
+        let r = band_rms(samples, sr, lo, hi);
+        s.push_str(&format!("    {:<15} {:6.1} dB\n", name, db(r)));
+    }
+    s.push_str(&spectrogram_ascii(samples, sr, 48));
+    let _ = (patch, seconds);
+    s
+}
+
+/// ASCII heatmap of six frequency bands over time.
+pub fn spectrogram_ascii(samples: &[f32], sr: f32, cols: usize) -> String {
+    let frames = samples.len() / 2;
+    let cols = cols.max(8);
+    let bands = [(20.0f32, 60.0f32), (60.0, 150.0), (150.0, 400.0), (400.0, 1500.0), (1500.0, 6000.0), (6000.0, 16000.0)];
+    let labels = ["sub ", "bass", "lowm", "mid ", "high", "air "];
+    let mut grid = vec![vec![0.0f32; cols]; bands.len()];
+    for c in 0..cols {
+        let a = frames * c / cols;
+        let b = (frames * (c + 1) / cols).max(a + 1).min(frames);
+        if b <= a {
+            continue;
+        }
+        let slice = &samples[a * 2..b * 2];
+        for (bi, (lo, hi)) in bands.iter().enumerate() {
+            grid[bi][c] = band_rms(slice, sr, *lo, *hi);
+        }
+    }
+    let mut max = 1e-9f32;
+    for row in &grid {
+        for v in row {
+            max = max.max(*v);
+        }
+    }
+    let chars: Vec<char> = " .:-=+*#%@".chars().collect();
+    let mut s = String::new();
+    s.push_str(&format!("  spectrogram ({} columns, top = loudest)\n", cols));
+    for (bi, row) in grid.iter().enumerate() {
+        let n_bars = row
+            .iter()
+            .map(|v| {
+                let d = (*v / max).clamp(0.0, 1.0).sqrt();
+                chars[((d * (chars.len() - 1) as f32).round() as usize).min(chars.len() - 1)]
+            })
+            .collect::<String>();
+        s.push_str(&format!("    {} |{}|\n", labels[bi], n_bars));
+    }
+    s
+}
+
+
+#[cfg(test)]
+mod analysis_tests {
+    use super::*;
+
+    #[test]
+    fn analyze_and_spectrogram_describe_a_render() {
+        let sr = 48_000.0f32;
+        let n = sr as usize;
+        let mut samples = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            let t = i as f32 / sr;
+            let l = (std::f32::consts::TAU * 440.0 * t).sin() * 0.3;
+            let r = (std::f32::consts::TAU * 880.0 * t).sin() * 0.15;
+            samples.push(l);
+            samples.push(r);
+        }
+        let spec = spectrogram_ascii(&samples, sr, 16);
+        assert!(spec.contains("spectrogram"), "{spec}");
+        assert!(spec.contains("sub"));
+        assert_eq!(spec.lines().count(), 7);
+        let p = crate::patch::compile("bpm 120\ntrack a {\n  seq \"x\"\n  sound hat\n}\n").unwrap();
+        let out = analyze(&p, &samples, sr, 1.0, -9.0, Some(-10.5));
+        assert!(out.contains("stereo:"), "{out}");
+        assert!(out.contains("spectral balance"), "{out}");
+        assert!(out.contains("reference -10.5 LUFS"), "{out}");
+    }
+}

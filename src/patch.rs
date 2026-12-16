@@ -16,6 +16,7 @@ pub enum Wave {
     Supersaw,
     Fm,
     Noise,
+    Vox,
 }
 
 impl Wave {
@@ -28,6 +29,29 @@ impl Wave {
             "supersaw" | "super" => Wave::Supersaw,
             "fm" => Wave::Fm,
             "noise" => Wave::Noise,
+            "vox" | "voice" | "formant" => Wave::Vox,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LfoShape {
+    Sine,
+    Tri,
+    Saw,
+    Square,
+    Random,
+}
+
+impl LfoShape {
+    pub fn parse(s: &str) -> Option<LfoShape> {
+        Some(match s {
+            "sine" | "sin" => LfoShape::Sine,
+            "tri" | "triangle" => LfoShape::Tri,
+            "saw" | "ramp" => LfoShape::Saw,
+            "square" | "sqr" => LfoShape::Square,
+            "random" | "sample" | "sh" => LfoShape::Random,
             _ => return None,
         })
     }
@@ -93,10 +117,24 @@ pub struct VoiceParams {
     pub duck: f32,
     /// Portamento time in seconds: 0 = none.
     pub glide: f32,
-    /// A loaded WAV this track plays instead of synthesising a voice.
-    pub sample: Option<std::sync::Arc<crate::sample::Sample>>,
-    /// Loop the sample instead of playing it once.
+    /// Loaded WAVs this track plays instead of synthesising a voice. More than
+    /// one turns the track into a round-robin bank, cycled hit by hit.
+    pub samples: Vec<std::sync::Arc<crate::sample::Sample>>,
+    /// Loop the sample (inside the selected slice) instead of playing once.
     pub loop_sample: bool,
+    /// Play only a region of the sample: offset and span are fractions 0..1.
+    pub sample_offset: f32,
+    pub sample_span: f32,
+    /// Divide the region into `slice_count` equal slices (0/1 = whole region).
+    pub slice_count: u32,
+    /// This track re-arms the sidechain envelope like a kick does.
+    pub pump: bool,
+    /// True when the patch explicitly set any ADSR stage.
+    pub env_set: bool,
+    /// Bitcrush amount 0..1 (sample-and-hold + bit-depth reduction).
+    pub crush: f32,
+    /// Per-voice chorus depth 0..1.
+    pub chorus: f32,
     /// Pitch modulation rate in Hz and depth in semitones (siren, wobble).
     pub lfo: f32,
     pub lfo_depth: f32,
@@ -105,6 +143,16 @@ pub struct VoiceParams {
     pub len: Option<f64>,
     pub send_delay: f32,
     pub send_rev: f32,
+    /// Convolution-reverb send (needs a top-level `ir`).
+    pub send_conv: f32,
+    /// Shape of the pitch/filter LFO.
+    pub lfo_shape: LfoShape,
+    /// Per-track mix: shelves in dB and a gentle compressor 0..1.
+    pub eq_low: f32,
+    pub eq_high: f32,
+    pub comp: f32,
+    /// Optional transient-derived slice cuts as fractions 0..1 (`autoslice`).
+    pub sample_cuts: Vec<f32>,
 }
 
 impl Default for VoiceParams {
@@ -130,14 +178,27 @@ impl Default for VoiceParams {
             pitch: 0.0,
             duck: 0.0,
             glide: 0.0,
-            sample: None,
+            samples: Vec::new(),
             loop_sample: false,
+            sample_offset: 0.0,
+            sample_span: 1.0,
+            slice_count: 0,
+            pump: false,
+            env_set: false,
+            crush: 0.0,
+            chorus: 0.0,
             lfo: 0.0,
             lfo_depth: 0.0,
             lfo_cut: 0.0,
             len: None,
             send_delay: 0.0,
             send_rev: 0.08,
+            send_conv: 0.0,
+            lfo_shape: LfoShape::Sine,
+            eq_low: 0.0,
+            eq_high: 0.0,
+            comp: 0.0,
+            sample_cuts: Vec::new(),
         }
     }
 }
@@ -171,6 +232,8 @@ pub struct Track {
     pub notes: Option<Vec<NoteStep>>,
     /// Per-step velocity multipliers, if the patch gave a `vel` list.
     pub vel: Vec<f32>,
+    /// Per-step slice index for sample slicing, if the patch gave `slices`.
+    pub slices: Vec<i32>,
     pub chord: Vec<i32>,
     pub step_beats: f64,
     /// Overrides the global swing for this track (0.5 = straight).
@@ -363,6 +426,10 @@ pub struct Patch {
     pub glue: f32,
     /// Limiter ceiling, linear (0.95 ≈ -0.4 dBFS).
     pub ceiling: f32,
+    /// Optional convolution-reverb impulse response WAV.
+    pub ir: Option<std::sync::Arc<crate::sample::Sample>>,
+    /// Delay time in beats (default 0.1875 when absent).
+    pub delay_sync: Option<f64>,
     pub stage: Stage,
 }
 
@@ -674,13 +741,29 @@ pub const TRACK_PARAMS: &[&str] = &[
     "duck",
     "glide",
     "sample",
+    "loop",
+    "slices",
+    "slice",
+    "offset",
+    "span",
+    "pump",
+    "crush",
+    "chorus",
+    "lfo_shape",
+    "stretch",
+    "tempo",
+    "autoslice",
+    "conv",
+    "eq_low",
+    "eq_high",
+    "comp",
     "vel",
     "swing",
 ];
 
 pub const GLOBALS: &[&str] = &[
     "bpm", "seed", "swing", "master", "root", "scale", "title", "eq_low", "eq_high", "glue",
-    "ceiling",
+    "ceiling", "ir", "delay_sync",
 ];
 
 pub const STAGE_PARAMS: &[&str] = &[
@@ -701,6 +784,7 @@ pub fn compile(src: &str) -> Result<Patch, Vec<Error>> {
 #[derive(Default)]
 struct Compiler {
     errors: Vec<Error>,
+    bpm: f64,
 }
 
 impl Compiler {
@@ -720,6 +804,8 @@ impl Compiler {
             eq_high: 0.0,
             glue: 0.0,
             ceiling: 0.95,
+            ir: None,
+            delay_sync: None,
             stage: Stage::default(),
         };
 
@@ -790,6 +876,23 @@ impl Compiler {
                     Some(t) => patch.title = t.to_string(),
                     None => self.errors.push(Error::new(g.line, "title expects a quoted string")),
                 },
+                "ir" => match g.value.text() {
+                    Some(t) => match crate::sample::load(std::path::Path::new(t)) {
+                        Ok(s) => patch.ir = Some(std::sync::Arc::new(s)),
+                        Err(e) => self.errors.push(Error::new(g.line, e)),
+                    },
+                    None => self
+                        .errors
+                        .push(Error::new(g.line, "ir expects a quoted WAV path")),
+                },
+                "delay_sync" => match self.num(g) {
+                    Ok(v) if v > 0.0 => patch.delay_sync = Some(v.clamp(0.03125, 16.0)),
+                    Ok(v) => self.errors.push(Error::new(
+                        g.line,
+                        format!("delay_sync {v} must be positive (beats)"),
+                    )),
+                    Err(e) => self.errors.push(e),
+                },
                 other => self.errors.push(Error::new(
                     g.line,
                     format!("unknown setting `{other}` — expected one of {}", GLOBALS.join(", ")),
@@ -797,6 +900,7 @@ impl Compiler {
             }
         }
 
+        self.bpm = patch.bpm;
         let mut presets: BTreeMap<String, VoiceParams> = BTreeMap::new();
         for inst in &prog.insts {
             let mut p = VoiceParams::default();
@@ -1075,6 +1179,10 @@ impl Compiler {
         let mut humanize = 0.0f32;
         let mut muted = false;
         let mut vel: Vec<f32> = Vec::new();
+        let mut slices: Vec<i32> = Vec::new();
+        let mut stretch_ratio: Option<f32> = None;
+        let mut source_tempo: Option<f32> = None;
+        let mut autoslice = false;
         let mut swing: Option<f64> = None;
         let mut seqs: Vec<Vec<Step>> = Vec::new();
         let mut notes_list: Vec<Vec<NoteStep>> = Vec::new();
@@ -1166,11 +1274,66 @@ impl Compiler {
                     Ok(v) => muted = v != 0.0,
                     Err(e) => self.errors.push(e),
                 },
+                "stretch" => match self.num(p) {
+                    Ok(v) if v > 0.0 => stretch_ratio = Some((v as f32).clamp(0.25, 4.0)),
+                    Ok(v) => self.errors.push(Error::new(
+                        p.line,
+                        format!("stretch {v} must be positive (1 = unchanged)"),
+                    )),
+                    Err(e) => self.errors.push(e),
+                },
+                "tempo" => match self.num(p) {
+                    Ok(v) if v > 0.0 => source_tempo = Some(v as f32),
+                    Ok(v) => self.errors.push(Error::new(
+                        p.line,
+                        format!("tempo {v} must be a positive source BPM"),
+                    )),
+                    Err(e) => self.errors.push(e),
+                },
+                "autoslice" => match self.num(p) {
+                    Ok(v) => autoslice = v != 0.0,
+                    Err(e) => self.errors.push(e),
+                },
+                "slices" => match p.value.text() {
+                    Some(text) => {
+                        let mut parsed: Vec<i32> = Vec::new();
+                        let mut bad: Option<String> = None;
+                        for w in text.split(|c: char| c.is_whitespace() || c == ',') {
+                            if w.is_empty() {
+                                continue;
+                            }
+                            match w.parse::<i32>() {
+                                Ok(v) if v >= 0 => parsed.push(v),
+                                _ => {
+                                    bad = Some(w.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(w) = bad {
+                            self.errors.push(Error::new(
+                                p.line,
+                                format!("`slices` expects whole numbers >= 0, got `{w}`"),
+                            ));
+                        } else if parsed.is_empty() {
+                            self.errors.push(Error::new(
+                                p.line,
+                                "`slices` expects a list like \"0 2 1 3\"",
+                            ));
+                        } else {
+                            slices = parsed;
+                        }
+                    }
+                    None => self.errors.push(Error::new(
+                        p.line,
+                        "`slices` expects a quoted list like \"0 2 1 3\"",
+                    )),
+                },
                 "sample" => match p.value.text() {
                     Some(text) => {
                         let path = std::path::Path::new(text);
                         match crate::sample::load(path) {
-                            Ok(s) => params.sample = Some(std::sync::Arc::new(s)),
+                            Ok(s) => params.samples.push(std::sync::Arc::new(s)),
                             Err(e) => self.errors.push(Error::new(p.line, e)),
                         }
                     }
@@ -1210,6 +1373,43 @@ impl Compiler {
                 "inst" => {}
                 _ => self.apply_voice(p, &mut params, &format!("track `{}`", block.name)),
             }
+        }
+
+        // Offline sample processing that depends on more than one parameter:
+        // time-stretch to the patch tempo (or explicit ratio), then auto-slice.
+        let mut stretch_factor = stretch_ratio.unwrap_or(1.0);
+        if let Some(src_bpm) = source_tempo {
+            if self.bpm > 1.0 {
+                stretch_factor *= src_bpm / self.bpm as f32;
+            }
+        }
+        if (stretch_factor - 1.0).abs() > 1e-4 && !params.samples.is_empty() {
+            for s in params.samples.iter_mut() {
+                let stretched = crate::sample::stretch(s, stretch_factor);
+                *s = std::sync::Arc::new(stretched);
+            }
+        }
+        if autoslice {
+            if let Some(first) = params.samples.first() {
+                let cuts = crate::sample::detect_cuts(first);
+                params.slice_count = (cuts.len().saturating_sub(1)).max(1) as u32;
+                params.sample_cuts = cuts;
+            } else {
+                self.errors.push(Error::new(
+                    block.line,
+                    format!("track `{}` sets `autoslice` without a `sample`", block.name),
+                ));
+            }
+        }
+
+        if !slices.is_empty() && params.slice_count < 2 {
+            self.errors.push(Error::new(
+                block.line,
+                format!(
+                    "track `{}` uses `slices` without `slice N` — add `slice N` (N >= 2) to divide the sample",
+                    block.name
+                ),
+            ));
         }
 
         // The first `seq`/`notes` pair is the default; later pairs are
@@ -1275,6 +1475,7 @@ impl Compiler {
             variants,
             notes,
             vel,
+            slices,
             chord,
             step_beats,
             swing,
@@ -1313,7 +1514,7 @@ impl Compiler {
                     Some(w) => v.wave = w,
                     None => self.errors.push(Error::new(
                         p.line,
-                        format!("unknown oscillator `{s}` (try sine, saw, square, tri, supersaw, fm, noise)"),
+                        format!("unknown oscillator `{s}` (try sine, saw, square, tri, supersaw, fm, noise, vox)"),
                     )),
                 },
                 None => self.errors.push(Error::new(p.line, "`osc` expects an oscillator name")),
@@ -1329,10 +1530,22 @@ impl Compiler {
             "res" => v.res = num!().clamp(0.0, 1.0),
             "fenv" => v.fenv = num!().clamp(-4.0, 6.0),
             "drive" => v.drive = num!().clamp(0.0, 8.0),
-            "attack" => v.attack = num!().max(0.0005),
-            "decay" => v.decay = num!().max(0.001),
-            "sustain" => v.sustain = num!().clamp(0.0, 1.0),
-            "release" => v.release = num!().max(0.005),
+            "attack" => {
+                v.attack = num!().max(0.0005);
+                v.env_set = true;
+            }
+            "decay" => {
+                v.decay = num!().max(0.001);
+                v.env_set = true;
+            }
+            "sustain" => {
+                v.sustain = num!().clamp(0.0, 1.0);
+                v.env_set = true;
+            }
+            "release" => {
+                v.release = num!().max(0.005);
+                v.env_set = true;
+            }
             "gain" => v.gain = num!().clamp(0.0, 4.0),
             "pan" => v.pan = num!().clamp(-1.0, 1.0),
             "duck" | "sidechain" => v.duck = num!().clamp(0.0, 1.0),
@@ -1347,6 +1560,28 @@ impl Compiler {
                     .errors
                     .push(Error::new(p.line, format!("len {x} must be positive"))),
                 Err(e) => self.errors.push(e),
+            },
+            "slice" => v.slice_count = num!().clamp(0.0, 64.0) as u32,
+            "offset" => v.sample_offset = num!().clamp(0.0, 1.0),
+            "span" => v.sample_span = num!().clamp(0.001, 1.0),
+            "pump" => v.pump = num!() != 0.0,
+            "crush" => v.crush = num!().clamp(0.0, 1.0),
+            "chorus" => v.chorus = num!().clamp(0.0, 1.0),
+            "conv" => v.send_conv = num!().clamp(0.0, 1.0),
+            "eq_low" => v.eq_low = num!().clamp(-12.0, 12.0),
+            "eq_high" => v.eq_high = num!().clamp(-12.0, 12.0),
+            "comp" => v.comp = num!().clamp(0.0, 1.0),
+            "lfo_shape" => match p.value.text() {
+                Some(s) => match LfoShape::parse(s) {
+                    Some(sh) => v.lfo_shape = sh,
+                    None => self.errors.push(Error::new(
+                        p.line,
+                        format!("unknown lfo_shape `{s}` (try sine, tri, saw, square, random)"),
+                    )),
+                },
+                None => self
+                    .errors
+                    .push(Error::new(p.line, "`lfo_shape` expects a shape name")),
             },
             "delay" => v.send_delay = num!().clamp(0.0, 1.0),
             "reverb" => v.send_rev = num!().clamp(0.0, 1.0),
@@ -1747,5 +1982,67 @@ inst lead {
     fn chord_names() {
         let v = Value::Const(Expr::Sym("m7".into()));
         assert_eq!(parse_chord(&v).unwrap(), vec![0, 3, 7, 10]);
+    }
+
+    #[test]
+    fn sample_banks_slicing_and_fx_parameters_land() {
+        let src = r#"
+track a {
+  sample "samples/iron/bd_haus.wav"
+  sample "samples/iron/sn_dolf.wav"
+  seq "xxxxxxxxxxxxxxxx"
+  slice 16
+  slices "0 15 2 7"
+  offset 0.25
+  span 0.5
+  cutoff 1200
+  pump 1
+  crush 0.4
+  chorus 0.6
+  len 1/16
+  attack 0.001
+}
+"#;
+        let p = compile(src).unwrap();
+        let t = &p.tracks[0];
+        assert_eq!(t.params.samples.len(), 2, "two samples are a bank");
+        assert_eq!(t.params.slice_count, 16);
+        assert_eq!(t.slices, vec![0, 15, 2, 7]);
+        assert!((t.params.sample_offset - 0.25).abs() < 1e-6);
+        assert!((t.params.sample_span - 0.5).abs() < 1e-6);
+        assert!(t.params.pump);
+        assert!((t.params.crush - 0.4).abs() < 1e-6);
+        assert!((t.params.chorus - 0.6).abs() < 1e-6);
+        assert!(t.params.env_set);
+    }
+
+    #[test]
+    fn stretch_tempo_autoslice_and_delay_sync_parse() {
+        let src = r#"
+bpm 174
+delay_sync 0.75
+track a {
+  sample "samples/iron/bd_haus.wav"
+  stretch 1.5
+  autoslice 1
+  seq "xxxxxxxxxxxxxxxx"
+}
+"#;
+        let p = compile(src).unwrap();
+        assert_eq!(p.delay_sync, Some(0.75));
+        assert!(p.tracks[0].params.sample_cuts.len() >= 2);
+        assert!(p.tracks[0].params.slice_count >= 1);
+        // bpm 174 with tempo 137 stretches by 137/174 < 1
+        let src2 = "bpm 174\ntrack a {\n  sample \"samples/iron/bd_haus.wav\"\n  tempo 137\n  seq \"x\"\n}\n";
+        let p2 = compile(src2).unwrap();
+        assert!(p2.tracks[0].params.samples[0].data.len() < 9000);
+    }
+
+    #[test]
+    fn slices_need_a_slice_count_and_vox_parses() {
+        let bad = compile("track a {\n  sample \"samples/iron/bd_haus.wav\"\n  slices \"0 1\"\n  seq \"xx\"\n}\n");
+        assert!(bad.is_err(), "`slices` without `slice N` must fail");
+        let p = compile("track v {\n  osc vox\n  seq \"x\"\n  crush 0.2\n  chorus 0.3\n}\n").unwrap();
+        assert_eq!(p.tracks[0].params.wave, Wave::Vox);
     }
 }

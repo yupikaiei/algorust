@@ -11,6 +11,15 @@ pub enum Param {
     Fenv,
     SendDelay,
     SendRev,
+    SendConv,
+    Lfo,
+    LfoDepth,
+    LfoCut,
+    Drive,
+    Glide,
+    Pitch,
+    Crush,
+    Chorus,
     Master,
 }
 
@@ -18,7 +27,8 @@ impl Param {
     /// Every name the language accepts, for `automate` lines and for good
     /// "unknown parameter" messages.
     pub const NAMES: &'static [&'static str] = &[
-        "gain", "cutoff", "res", "pan", "fenv", "delay", "reverb", "master",
+        "gain", "cutoff", "res", "pan", "fenv", "delay", "reverb", "conv", "lfo",
+        "lfo_depth", "lfo_cut", "drive", "glide", "pitch", "crush", "chorus", "master",
     ];
 
     pub fn from_name(name: &str) -> Option<Param> {
@@ -30,6 +40,15 @@ impl Param {
             "fenv" => Param::Fenv,
             "delay" => Param::SendDelay,
             "reverb" | "rev" => Param::SendRev,
+            "conv" => Param::SendConv,
+            "lfo" => Param::Lfo,
+            "lfo_depth" | "wobble" => Param::LfoDepth,
+            "lfo_cut" => Param::LfoCut,
+            "drive" => Param::Drive,
+            "glide" | "portamento" => Param::Glide,
+            "pitch" => Param::Pitch,
+            "crush" => Param::Crush,
+            "chorus" => Param::Chorus,
             "master" => Param::Master,
             _ => return None,
         })
@@ -44,6 +63,15 @@ impl Param {
             Param::Fenv => "fenv",
             Param::SendDelay => "delay",
             Param::SendRev => "reverb",
+            Param::SendConv => "conv",
+            Param::Lfo => "lfo",
+            Param::LfoDepth => "lfo_depth",
+            Param::LfoCut => "lfo_cut",
+            Param::Drive => "drive",
+            Param::Glide => "glide",
+            Param::Pitch => "pitch",
+            Param::Crush => "crush",
+            Param::Chorus => "chorus",
             Param::Master => "master",
         }
     }

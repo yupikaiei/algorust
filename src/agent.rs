@@ -1149,10 +1149,13 @@ TOP-LEVEL SETTINGS (one per line)
   scale minor        chromatic | major | minor | dorian | phrygian | lydian |
                      mixolydian | harmonic | penta | pentaminor
   title "my set"
+  ir "samples/iron/plate_ir.wav"   optional convolution reverb impulse response (WAV, stereo ok);
+                     tracks feed it with `conv`, while `reverb` hits the algorithmic bus
+  delay_sync 0.75  delay time in beats (0.75 = dotted 8th)
 
 INSTRUMENTS (presets, optional)
   inst acid {
-    osc saw          sine | saw | square | tri | supersaw | fm | noise
+    osc saw          sine | saw | square | tri | supersaw | fm | noise | vox (formant)
     unison 3         voices per note (1..8)
     detune 0.15      semitone spread
     cutoff 1200      filter Hz (20..20000)
@@ -1196,9 +1199,25 @@ TRACKS
     duck 0.5         sidechain: this track loses level under every kick
     glide 0.08       portamento time in seconds
     swing 0.6        per-track swing (overrides the global one)
-    vel "1 .6 1 .8"  per-step velocities
+    vel "1 .6 1 .8"  per-step velocities (works on samples too)
+    crush 0.3        bitcrush 0..1
+    chorus 0.4       per-voice chorus 0..1
+    lfo_shape tri    sine | tri | saw | square | random
+    pump 1           this track triggers the sidechain (e.g. a sampled kick)
+    conv 0.4         convolution reverb send 0..1 (needs top-level `ir`)
+    comp 0.35        per-track compressor 0..1
+    eq_low 1.2  eq_high 1.5   per-track shelves in dB (+/-12)
     sample "x.wav"   play a WAV instead of synthesising (path from where you run)
-    loop 1           loop that sample
+                     repeat `sample` lines for a round-robin bank
+    loop 1           loop that sample (inside the slice)
+    slice 16         divide the sample into 16 equal slices; each hit plays one
+    slices "0 2 1 3" per-step slice indices (needs `slice N`)
+    offset 0.1       start at this fraction of the sample
+    span 0.5         play this fraction of the sample
+    stretch 1.25     WSOLA time-stretch (pitch preserved; >1 longer, <1 shorter)
+    tempo 136.9      source BPM: time-stretch to the patch tempo without pitch shift
+    autoslice 1      detect transients and cut the sample on them (sets slices)
+    cutoff 1200      filters sample voices too; len/attack/decay/release shape them
 
 AUTOMATION (parameter moves — risers, sweeps, fades, master rides)
   automate {
@@ -1207,7 +1226,8 @@ AUTOMATION (parameter moves — risers, sweeps, fades, master rides)
     bars "48-64 master gain 0.9 -> 0.96"     the master bus
   }
   Values glide from the first number to the second across the range; one
-  number holds. Parameters: gain, cutoff, res, pan, fenv, delay, reverb.
+  number holds. Parameters: gain, cutoff, res, pan, fenv, delay, reverb, conv,
+  lfo, lfo_depth, lfo_cut, drive, glide, pitch, crush, chorus, master.
 
 SONG STRUCTURE (optional: turns a loop into a song)
   arrange {

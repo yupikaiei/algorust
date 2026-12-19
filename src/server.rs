@@ -769,6 +769,16 @@ fn osc_apply(shared: &Shared, addr: &str, value: f32) {
         shared.hush.store(true, Ordering::Relaxed);
         return;
     }
+    if head == "stage" {
+        let key = parts.next().unwrap_or("");
+        if crate::stage::NUMERIC.iter().any(|(n, _, _, _)| *n == key) {
+            let mut overrides = shared.stage_osc.lock().unwrap_or_else(|e| e.into_inner());
+            overrides.insert(key.to_string(), value as f64);
+            drop(overrides);
+            push_log(shared, format!("osc stage {key} {value:.2}"));
+        }
+        return;
+    }
     let (track, param_name) = match head {
         "master" => (None, parts.next().unwrap_or("gain")),
         "track" => (
@@ -1160,6 +1170,20 @@ fn frame_json(shared: &Shared) -> Json {
 
     // A patch cannot strobe the room past the limit, whatever it asks for.
     let mut frame = frame;
+    // Manual stage controls from OSC (`/stage/<param> <value>`): numeric
+    // uniforms only, clamped to the same range as the patch params.
+    {
+        let overrides = shared.stage_osc.lock().unwrap_or_else(|e| e.into_inner());
+        for (k, v) in overrides.iter() {
+            if let Some((_, slot)) = frame.uniforms.iter_mut().find(|(name, _)| name == k) {
+                let range = crate::stage::NUMERIC.iter().find(|(n, _, _, _)| n == k);
+                *slot = match range {
+                    Some((_, _, lo, hi)) => v.clamp(*lo, *hi),
+                    None => *v,
+                };
+            }
+        }
+    }
     let mut flash_limited = false;
     let mut flash_hz = 0.0;
     if let Some((_, v)) = frame.uniforms.iter_mut().find(|(k, _)| k == "flash") {
@@ -1190,6 +1214,19 @@ fn frame_json(shared: &Shared) -> Json {
     o.set("section", Json::Str(section));
     o.set("shader", Json::Str(frame.shader));
     o.set("palette", Json::Str(frame.palette));
+    o.set("layer", Json::Str(frame.layer));
+    // Compact audio texture source: 32 log-spaced bands plus a 32-sample wave.
+    {
+        let m = shared.meters();
+        o.set(
+            "bands",
+            Json::Arr((0..crate::engine::BANDS).map(|i| Json::Num(m.band(i) as f64)).collect()),
+        );
+        o.set(
+            "wave",
+            Json::Arr((0..crate::engine::WAVE).map(|i| Json::Num(m.wave(i) as f64)).collect()),
+        );
+    }
     o.set(
         "u",
         Json::Obj(
@@ -1426,6 +1463,9 @@ mod tests {
         assert!(f.get("u").is_some());
         assert!(f.get("tracks").unwrap().as_array().unwrap().len() >= 3);
         assert_eq!(f.get("shader").unwrap().as_str(), Some("tunnel"));
+        assert_eq!(f.get("bands").unwrap().as_array().unwrap().len(), crate::engine::BANDS);
+        assert_eq!(f.get("wave").unwrap().as_array().unwrap().len(), crate::engine::WAVE);
+        assert_eq!(f.get("layer").unwrap().as_str(), Some(""));
         let round = json::parse(&f.dump()).unwrap();
         assert_eq!(round.get("palette").unwrap().as_str(), Some("ultraviolet"));
     }
@@ -1442,5 +1482,25 @@ mod tests {
         assert_eq!(res.get("ok").unwrap().as_bool(), Some(true));
         assert_eq!(res.get("used").unwrap().as_str(), Some("offline"));
         assert!(res.get("source").unwrap().as_str().unwrap().contains("bpm"));
+    }
+}
+
+
+#[cfg(test)]
+mod osc_stage_tests {
+    use super::*;
+
+    #[test]
+    fn osc_stage_overrides_numeric_uniforms() {
+        let p = crate::patch::compile("stage {\n  shader tunnel\n}\n").unwrap();
+        let shared = Shared::new(&p);
+        osc_apply(&shared, "/stage/bloom", 1.4);
+        osc_apply(&shared, "/stage/nope", 9.0);
+        let f = frame_json(&shared);
+        let u = f.get("u").unwrap();
+        assert!((u.get("bloom").unwrap().as_f64().unwrap() - 1.4).abs() < 1e-6);
+        let map = shared.stage_osc.lock().unwrap();
+        assert!(map.contains_key("bloom"));
+        assert!(!map.contains_key("nope"));
     }
 }

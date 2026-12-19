@@ -768,7 +768,8 @@ pub const GLOBALS: &[&str] = &[
 
 pub const STAGE_PARAMS: &[&str] = &[
     "shader", "palette", "hue", "sat", "bright", "speed", "zoom", "warp", "glow", "grain", "flash",
-    "spin", "size",
+    "spin", "size", "bloom", "trails", "glitch", "aberration", "scan", "particles", "layer",
+    "layer_mix", "overlay",
 ];
 
 /// Compiles Pulse source into a [`Patch`].

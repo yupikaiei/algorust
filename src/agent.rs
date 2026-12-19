@@ -1248,8 +1248,11 @@ VISUALS
     palette ultraviolet  ultraviolet | acid | ember | ice | mono | rave | toxic | sunset
     hue 0.55  sat 0.8  bright 0.65  speed 1  zoom 1  warp 0.5
     glow 0.45  grain 0.15  flash 0  spin 0  size 1
+    bloom 0.55  trails 0.32  glitch 0.1  aberration 0.25  scan 0.12  particles 0.35
+    layer rings  layer_mix 0.15  overlay 0.0    # additive secondary / custom overlay
     hue <- bass.amp * 0.5        a `<-` value is live: 60 fps, driven by audio
     zoom <- 1 + kick.hit * 0.6
+    bloom <- 0.5 + crowd * 0.4
   }
 
 LIVE SIGNALS (only after `<-`): track.amp, track.hit, time, bar, beat, bpm.

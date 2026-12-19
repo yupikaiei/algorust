@@ -11,11 +11,17 @@ use crate::settings::Settings;
 pub const MAX_VOICES: usize = 256;
 const TAU: f32 = std::f32::consts::TAU;
 
+/// Spectrum bands and waveform samples exposed to the visuals.
+pub const BANDS: usize = 32;
+pub const WAVE: usize = 32;
+
 /// Per-track live levels, read by the visual thread. Lock-free.
 pub struct Meters {
     pub names: Vec<String>,
     amps: Vec<AtomicU32>,
     hits: Vec<AtomicU32>,
+    bands: Vec<AtomicU32>,
+    wave: Vec<AtomicU32>,
     beat: AtomicU32,
     bar: AtomicU32,
     time: AtomicU32,
@@ -30,6 +36,8 @@ impl Meters {
             names,
             amps: (0..n).map(|_| AtomicU32::new(0)).collect(),
             hits: (0..n).map(|_| AtomicU32::new(0)).collect(),
+            bands: (0..BANDS).map(|_| AtomicU32::new(0)).collect(),
+            wave: (0..WAVE).map(|_| AtomicU32::new(0)).collect(),
             beat: AtomicU32::new(0),
             bar: AtomicU32::new(0),
             time: AtomicU32::new(0),
@@ -52,6 +60,16 @@ impl Meters {
 
     pub fn hit(&self, i: usize) -> f32 {
         self.hits.get(i).map(|a| Self::get_f32(a)).unwrap_or(0.0)
+    }
+
+    /// Log-spaced spectrum magnitude, 0..1, low to high.
+    pub fn band(&self, i: usize) -> f32 {
+        self.bands.get(i).map(|a| Self::get_f32(a)).unwrap_or(0.0)
+    }
+
+    /// Downsampled waveform, stored as 0..1 (decode with `v * 2 - 1`).
+    pub fn wave(&self, i: usize) -> f32 {
+        self.wave.get(i).map(|a| Self::get_f32(a)).unwrap_or(0.0)
     }
 
     pub fn beat(&self) -> f32 {
@@ -107,6 +125,8 @@ pub struct Shared {
     /// The agent-written shader: the body (for editing) and the browser's last
     /// compile error (so the next request can fix it).
     pub custom_shader: Mutex<CustomShader>,
+    /// Numeric stage overrides arriving over OSC (`/stage/<name>`).
+    pub stage_osc: Mutex<std::collections::BTreeMap<String, f64>>,
 }
 
 impl Critic {
@@ -199,6 +219,7 @@ impl Shared {
             critic: Mutex::new(Critic::default()),
             flash_guard: Mutex::new(crate::stage::FlashGuard::new(3.0)),
             custom_shader: Mutex::new(CustomShader::load()),
+            stage_osc: Mutex::new(std::collections::BTreeMap::new()),
         })
     }
 
@@ -815,6 +836,10 @@ pub struct Engine {
     amp_acc: Vec<f32>,
     meter_amp: Vec<f32>,
     hit_flag: Vec<f32>,
+    /// 1024-sample mono capture for the visual spectrum/waveform.
+    spec_buf: Vec<f32>,
+    spec_win: Vec<f32>,
+    spec_pos: usize,
     meter_phase: u32,
     seq_guard: u32,
     dc_l: Onepole,
@@ -892,6 +917,11 @@ impl Engine {
             amp_acc: vec![0.0; n.max(1)],
             meter_amp: vec![0.0; n.max(1)],
             hit_flag: vec![0.0; n.max(1)],
+            spec_buf: vec![0.0; 1024],
+            spec_win: (0..1024)
+                .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / 1023.0).cos())
+                .collect(),
+            spec_pos: 0,
             meter_phase: 0,
             seq_guard: 0,
             dc_l: Onepole::default(),
@@ -1135,6 +1165,16 @@ impl Engine {
             }
         }
         let (l, r) = self.master_stage(l, r, master);
+        // Keep a short post-master mono buffer for the visual spectrum. This
+        // only reads the audio: the samples returned are unchanged.
+        if self.spec_pos < self.spec_buf.len() {
+            self.spec_buf[self.spec_pos] = (l + r) * 0.5;
+            self.spec_pos += 1;
+        }
+        if self.spec_pos >= self.spec_buf.len() {
+            self.analyze_spectrum();
+            self.spec_pos = 0;
+        }
 
         self.meter_phase += 1;
         if self.meter_phase >= 64 {
@@ -1646,6 +1686,10 @@ impl Engine {
         self.amp_acc = vec![0.0; n];
         self.meter_amp = vec![0.0; n];
         self.hit_flag = vec![0.0; n];
+        for x in self.spec_buf.iter_mut() {
+            *x = 0.0;
+        }
+        self.spec_pos = 0;
         let meters = Arc::new(Meters::new(names));
         self.arrange_gain = vec![1.0; n];
         self.track_faders = vec![1.0; n];
@@ -1674,6 +1718,38 @@ impl Engine {
         self.patch = patch;
         self.shared.swaps.fetch_add(1, Ordering::Relaxed);
         self.publish_meta();
+    }
+
+    /// Runs cheap Goertzel transforms over the 1024-sample capture: 32
+    /// log-spaced bands and a 32-point waveform, both normalised for the UI.
+    fn analyze_spectrum(&self) {
+        let n = self.spec_buf.len();
+        let sr = self.sr;
+        let win_sum: f32 = self.spec_win.iter().sum();
+        for b in 0..BANDS {
+            let t = b as f32 / (BANDS - 1) as f32;
+            let f = 35.0 * (16_000.0f32 / 35.0).powf(t);
+            let w = std::f32::consts::TAU * f / sr;
+            let coeff = 2.0 * w.cos();
+            let (mut s1, mut s2) = (0.0f32, 0.0f32);
+            for i in 0..n {
+                let x = self.spec_buf[i] * self.spec_win[i];
+                let s0 = x + coeff * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            let power = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0);
+            let mag = power.sqrt() * 2.0 / win_sum.max(1e-6);
+            let db = 20.0 * mag.max(1e-6).log10();
+            let norm = ((db + 58.0) / 58.0).clamp(0.0, 1.0);
+            let prev = Meters::get_f32(&self.meters.bands[b]);
+            Meters::set_f32(&self.meters.bands[b], prev * 0.42 + norm * 0.58);
+        }
+        let step = (n / WAVE).max(1);
+        for i in 0..WAVE {
+            let v = (self.spec_buf[(i * step).min(n - 1)] * 2.2).clamp(-1.0, 1.0);
+            Meters::set_f32(&self.meters.wave[i], v * 0.5 + 0.5);
+        }
     }
 
     fn publish_meta(&self) {
@@ -2440,5 +2516,23 @@ mod critic_observe {
         assert_eq!(c.observe(30.0, "drop|5|2"), None); // the patch moved
         assert_eq!(c.observe(40.0, "drop|5|2"), None); // 10 bars since the move
         assert_eq!(c.observe(47.0, "drop|5|2"), Some(0));
+    }
+}
+
+
+#[cfg(test)]
+mod spectrum_tests {
+    use super::*;
+
+    #[test]
+    fn meters_expose_spectrum_and_waveform() {
+        let src = "bpm 120\ntrack kick {\n  seq \"x...x...\"\n  sound kick\n}\n";
+        let p = crate::patch::compile(src).unwrap();
+        let (samples, meters) = render_offline(p, 1.0, 48_000.0);
+        assert!(!samples.is_empty());
+        let peak_band = (0..BANDS).map(|i| meters.band(i)).fold(0.0f32, f32::max);
+        assert!(peak_band > 0.0, "no spectral energy captured");
+        let wave_energy: f32 = (0..WAVE).map(|i| meters.wave(i)).sum();
+        assert!(wave_energy > 0.0, "no waveform captured");
     }
 }

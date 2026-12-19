@@ -115,7 +115,7 @@ pub const SECTIONS: &[RefSection] = &[
     },
     RefSection {
         title: "Visuals",
-        blurb: "A shader and its uniforms; `<-` makes a uniform a signal.",
+        blurb: "A shader and its uniforms; `<-` makes a uniform a signal. The renderer is a WebGL2 (WebGL1 fallback) pipeline with FBO bloom, feedback trails, chromatic aberration, scanlines, glitch, layers and GPGPU particles.",
         rows: &[
             r("stage", "the block", "stage {\n  shader tunnel\n  palette ember\n  flash <- kick.hit * 0.6\n}"),
             r(
@@ -130,11 +130,20 @@ pub const SECTIONS: &[RefSection] = &[
             r("speed", "how fast the shader moves", "speed 1.2"),
             r("zoom", "camera distance", "zoom 1.4"),
             r("warp", "the shader's own bend parameter", "warp 0.6"),
-            r("glow", "bloom amount", "glow 0.5"),
+            r("glow", "shader glow amount", "glow 0.5"),
             r("grain", "film grain", "grain 0.2"),
             r("flash", "white flash; route a hit into it", "flash <- kick.hit * 0.7"),
             r("spin", "rotation speed", "spin 0.3"),
             r("size", "feature size", "size 1.2"),
+            r("bloom", "post-process bloom strength (0–3), half-res bright/blur", "bloom <- 0.6 + crowd * 0.4"),
+            r("trails", "feedback-trail decay, 0–0.97 (ping-pong FBOs)", "trails 0.4"),
+            r("glitch", "composite glitch slices, 0–1 (reacts to kick)", "glitch 0.15"),
+            r("aberration", "radial chromatic aberration", "aberration 0.3"),
+            r("scan", "CRT scanline amount, 0–1", "scan 0.12"),
+            r("particles", "GPGPU curl-noise particle layer (WebGL2 float FBOs)", "particles 0.5"),
+            r("layer", "second built-in shader rendered as an additive layer", "layer rings"),
+            r("layer_mix", "opacity of the second layer, 0–1", "layer_mix 0.18"),
+            r("overlay", "additive custom-shader overlay on top of a built-in base", "overlay 0.3"),
         ],
     },
     RefSection {

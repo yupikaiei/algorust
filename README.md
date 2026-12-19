@@ -20,7 +20,7 @@ Press **RUN** (⌘↵) to compile while it plays. Save the file and it hot-reloa
 | --- | --- |
 | **Pulse** (`src/lexer.rs`, `parser.rs`, `patch.rs`) | A ~30-keyword live-coding language: patterns, instruments, and visuals in one file |
 | **Engine** (`src/engine.rs`, `dsp.rs`) | Sample-accurate sequencer, 256-voice polyphony, TPT filters, ADSR, ping-pong delay, reverb, DC-safe master |
-| **Rig** (`src/stage.rs`, `assets/index.html`) | Audio-reactive WebGL shaders driven by live signal routing at 60 fps |
+| **Rig** (`src/stage.rs`, `assets/index.html`) | Audio-reactive WebGL2/WebGL1 pipeline: FBO bloom, feedback trails, composite glitch/aberration/scan, layers, GPGPU particles, audio texture, pointer/MIDI/OSC/crowd input |
 | **Agent** (`src/agent.rs`) | A set director that reads energy and mutates the patch (no API key needed), plus an LLM front end that writes Pulse |
 | **Server** (`src/server.rs`) | Dependency-free HTTP + SSE: editor, `/eval`, `/agent`, `/hush`, live state stream |
 | **CLI** (`src/main.rs`) | `check`, `render`, `play`, `auto`, `serve`, `ask`, `demo` |
@@ -315,9 +315,31 @@ critic · bar 24 · sixteen bars of the same thing. that is not a breakdown, tha
 
 **CRITIC** shows what it last said; **FILL** takes the suggestion — it writes a `fill` track (`euclid(7, 16)` on a rim, velocity accents, `chance 0.65`), names it in the section the set is currently in so the arrangement does not gate it out, and cues it. The edit is real code in the editor, so you can rewrite it.
 
+## The WebGL pipeline
+
+The rig renders with WebGL2 when available and falls back to WebGL1. Each frame is a multi-pass FBO chain, not a single draw:
+
+1. **Base layer** — the selected built-in shader or the agent's custom shader.
+2. **Secondary layer** — `layer <shader>` renders another built-in shader additively (`layer_mix 0–1`).
+3. **Custom overlay** — `overlay 0–1` adds the saved custom shader on top of a built-in base.
+4. **Feedback trails** — ping-pong FBOs blend the previous frame with a warp/drift (`trails 0–0.97`).
+5. **Bloom** — half-resolution bright-pass + separable Gaussian blur, composited with `bloom`.
+6. **GPGPU particles** — a 64×64 float texture state (WebGL2 `EXT_color_buffer_float`) simulates 4096 particles advected by curl noise and kicked by audio, drawn as additive points; `particles` sets opacity.
+7. **Composite** — radial chromatic aberration (`aberration`), horizontal glitch slices (`glitch`, kick-reactive), CRT scanlines (`scan`), optional layer/overlay/particle addition, grain.
+
+Inputs feed the uniforms live:
+
+- **Pointer / touch** moves a smoothed `u_mouse` used for parallax in the shaders.
+- **Web MIDI** (the MIDI button): CC1 zoom, CC2 hue, CC3 bloom, CC4 trails, CC5 warp, notes flash.
+- **OSC** via `--osc 9000`: `/stage/<param> <value>` sets any numeric stage uniform persistently (e.g. `/stage/bloom 1.4`), alongside the existing `/track/...` and `/master/...` controls.
+- **Crowd** energy pushes bloom and zoom directly (`crowd` from the audience page).
+- **Audio texture** — the engine runs 32 log-spaced Goertzel bands plus a 32-sample waveform every 1024 samples and streams them over SSE. The browser builds a 32×64 texture: row 0 is the waveform, rows 1–63 are spectrum history. All shaders (including agent-written ones) get `band(x)`, `wave(x)` and `history(x,y)` helpers instead of only the six `u_a` floats.
+
+The `v` key cycles the internal resolution cap (`dprCap`: 2 → 1.5 → 1 → 0.67, persisted in localStorage). Rendering pauses while the tab is hidden. `preserveDrawingBuffer` is off normally and only enabled while REC is active (starting REC re-creates the canvas/context with the buffer preserved, then returning to the fast path when recording stops).
+
 ## What the shaders are
 
-Fourteen fragment shaders, all driven by the same uniforms, so a patch can change visual language without touching any code:
+Fourteen fragment shaders, all driven by the same uniforms, so a patch can change visual language without touching any code (the `bars` mode now reads the real 32-band spectrum, and `rings`/`plasma`/`glitch` use the waveform/history):
 
 ```
 tunnel     the classic: lines rushing down a rotating well
@@ -354,7 +376,7 @@ It does not write a whole shader. It writes one function:
 vec2 shade(vec2 p, float t)   // x = luminance, y = colour offset
 ```
 
-…and the server wraps it in the fixed prologue (uniforms, `hash`, `vnoise`, `fbm`, `pal`) and epilogue (palette, saturation, flash, vignette, grain). That is what makes the feature safe and useful at once: the palette and look controls keep working, a bad draft cannot take the renderer down, and every generated shader is reactive by construction because the audio arrives as `u_a[0]` (kick), `u_a[1]` (bass) and `u_a[5]` (master).
+…and the server wraps it in the fixed prologue (uniforms, `hash`, `vnoise`, `fbm`, `pal`, plus `band(x)`, `wave(x)`, `history(x,y)` from the audio texture and `u_mouse`/`u_crowd`) and epilogue (palette, saturation, flash, vignette, grain). That is what makes the feature safe and useful at once: the palette and look controls keep working, a bad draft cannot take the renderer down, and every generated shader is reactive by construction because the audio arrives as `u_a[0]` (kick), `u_a[1]` (bass) and `u_a[5]` (master), and the live spectrum is available through the helper functions. The same shader can also be layered over a built-in base with `overlay 0.3`.
 
 The loop is closed:
 
@@ -466,13 +488,13 @@ What's actually verified:
 ## Limits (honest list)
 
 - No recording input: you can play samples, but not sample the room.
-- Visuals need WebGL; the offline path renders audio only. There is one shader layer per patch, not a compositing stack.
+- Visuals need WebGL; the offline path renders audio only. The visual pipeline has base + secondary + overlay layers, FBO bloom, feedback trails and GPGPU particles; particles need WebGL2 with float render targets (the rest falls back to WebGL1).
 - `serve` binds plain HTTP; `--host 0.0.0.0` on a café network is your call, there's no auth.
-- No MIDI yet — OSC covers controllers and Ableton-style rigs, but MIDI clock in/out is not wired.
+- Web MIDI input is wired in the browser (CCs + notes); MIDI clock in/out and Ableton Link are not wired yet.
 - No time signatures besides 4/4, and no triplets.
 - Samples are 16-bit PCM only. Slicing is either equal-width (`slice N` + `slices`) or transient-detected (`autoslice 1`); `stretch`/`tempo` use WSOLA (time-domain, good for rhythmic material, not phase-vocoder perfect on exposed sustained tones). `loop 1` loops inside the current slice. Effects are per-voice (drive, crush, chorus) plus per-track shelves/compressor; reverb is algorithmic and/or partitioned-FFT convolution (IR up to 4 s).
 - The agent can write a song but cannot *master* one: it has no access to the report.
 
 ## Ideas that would fit next
 
-MIDI clock in/out and Ableton Link (everything already runs off a beat clock), key-mapped sample zones, phase-vocoder time-stretching, user-authored GLSL layers in a stage stack, network jams (several `algorust` instances sharing a patch), DMX/Art-Net for real lights, and giving the report back to the agent so it can iterate on a mix instead of a patch.
+MIDI clock in/out and Ableton Link (everything already runs off a beat clock), key-mapped sample zones, phase-vocoder time-stretching, richer custom shader layers with per-layer blend modes, network jams (several `algorust` instances sharing a patch), DMX/Art-Net for real lights, and giving the report back to the agent so it can iterate on a mix instead of a patch.

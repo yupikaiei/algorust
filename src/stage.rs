@@ -16,12 +16,22 @@ pub const NUMERIC: &[(&str, f64, f64, f64)] = &[
     ("flash", 0.0, 0.0, 1.0),
     ("spin", 0.0, -8.0, 8.0),
     ("size", 1.0, 0.05, 8.0),
+    ("bloom", 0.55, 0.0, 3.0),
+    ("trails", 0.32, 0.0, 0.97),
+    ("glitch", 0.10, 0.0, 1.0),
+    ("aberration", 0.25, 0.0, 2.0),
+    ("scan", 0.12, 0.0, 1.0),
+    ("particles", 0.35, 0.0, 1.5),
+    ("layer_mix", 0.0, 0.0, 1.0),
+    ("overlay", 0.0, 0.0, 1.0),
 ];
 
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub shader: String,
     pub palette: String,
+    /// Optional second built-in shader rendered as an additive layer.
+    pub layer: String,
     pub uniforms: Vec<(String, f64)>,
     pub errors: Vec<String>,
 }
@@ -58,6 +68,7 @@ pub fn evaluate(stage: &Stage, env: &SignalEnv) -> Frame {
     Frame {
         shader: stage.shader.clone(),
         palette: stage.palette.clone(),
+        layer: stage.text("layer").unwrap_or("").to_string(),
         uniforms,
         errors,
     }
@@ -120,6 +131,35 @@ stage { hue <- ghost.amp }
         let f = evaluate(&p.stage, &SignalEnv::default());
         assert_eq!(f.errors.len(), 1);
         assert!((f.get("hue") - 0.55).abs() < 1e-9, "falls back to default");
+    }
+}
+
+#[cfg(test)]
+mod post_tests {
+    use super::*;
+    use crate::patch;
+
+    #[test]
+    fn post_and_layer_defaults_are_exposed() {
+        let src = "stage { shader tunnel }\n";
+        let p = patch::compile(src).unwrap();
+        let f = evaluate(&p.stage, &SignalEnv::default());
+        assert!(f.get("bloom") > 0.0);
+        assert!(f.get("trails") > 0.0);
+        assert!(f.uniforms.iter().any(|(k, _)| k == "particles"));
+        assert_eq!(f.layer, "");
+    }
+
+    #[test]
+    fn a_secondary_layer_and_post_params_compile() {
+        let src = "stage {\n  shader plasma\n  layer rings\n  layer_mix 0.4\n  bloom 1.2\n  trails 0.5\n  glitch 0.2\n  aberration 0.4\n  scan 0.2\n  particles 0.6\n  overlay 0.3\n}\n";
+        let p = patch::compile(src).unwrap();
+        let f = evaluate(&p.stage, &SignalEnv::default());
+        assert_eq!(f.layer, "rings");
+        assert!((f.get("layer_mix") - 0.4).abs() < 1e-9);
+        assert!((f.get("bloom") - 1.2).abs() < 1e-9);
+        assert!((f.get("overlay") - 0.3).abs() < 1e-9);
+        assert!(f.errors.is_empty());
     }
 }
 
@@ -189,6 +229,31 @@ mod shader_names {
             SHADERS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             "assets/index.html and src/stage.rs disagree about the shader list"
         );
+    }
+
+    #[test]
+    fn the_editor_has_the_webgl_pipeline() {
+        let html = include_str!("../assets/index.html");
+        for needle in [
+            "getContext(\"webgl2\"",
+            "const FS_TRAIL",
+            "const FS_BRIGHT",
+            "const FS_BLUR",
+            "const FS_COMP",
+            "const FS_SIM",
+            "const VS_POINTS",
+            "uniform sampler2D u_audio",
+            "float band(float x)",
+            "float wave(float x)",
+            "float history(float x, float y)",
+            "uniform vec2 u_mouse",
+            "requestMIDIAccess",
+            "preserveDrawingBuffer",
+            "audioHist",
+            "layer_mix",
+        ] {
+            assert!(html.contains(needle), "assets/index.html should contain {needle:?}");
+        }
     }
 
     #[test]

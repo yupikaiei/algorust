@@ -665,4 +665,12 @@ stage {
   flash <- snare.hit * 0.3
   grain 0.18
   spin <- sin(time * 0.2) * 0.4
+  bloom <- 0.65 + crowd * 0.4
+  trails 0.42
+  glitch 0.14
+  aberration 0.35
+  scan 0.12
+  particles 0.5
+  layer rings
+  layer_mix 0.16
 }

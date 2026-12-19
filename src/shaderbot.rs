@@ -28,16 +28,21 @@ Return ONLY this function, and nothing else:
 Uniforms you may read (already declared, do not redeclare them):
   u_a[0] kick level   u_a[1] bass level   u_a[5] master level
   u_hue u_sat u_bright u_glow u_grain u_flash u_spin u_size u_zoom u_warp
+  u_mouse (pointer parallax, roughly -1..1)   u_crowd (audience energy 0..1)
   u_time
 
 Helpers already defined (use them, do not redefine):
   float hash(vec2)   float vnoise(vec2)   float fbm(vec2)   vec3 pal(float)
+  float band(float x)          spectrum level (0..1) at log-spaced band x in 0..1
+  float wave(float x)          waveform sample (-1..1) at x in 0..1
+  float history(float x, float y)  spectrum history (y=0 newest, 1 oldest)
   sin cos abs fract floor mod smoothstep clamp mix step length dot normalize
   atan pow exp log sqrt min max
 
 Rules:
-- GLSL ES 1.00. No textures, no derivatives, no `#version`, no `void main`,
-  no `gl_FragColor`, no `discard`, no arrays you size yourself.
+- GLSL ES 1.00. No textures of your own (use `band`, `wave`, `history`), no
+  derivatives, no `#version`, no `void main`, no `gl_FragColor`, no `discard`,
+  no arrays you size yourself.
 - Loops must have a constant bound, e.g. `for (int i = 0; i < 24; i++)`.
   Never index a uniform array with a computed index.
 - It must react to the music: use u_a[0] (kick) and/or u_a[1] (bass) in the
@@ -57,6 +62,9 @@ uniform float u_time, u_mode;
 uniform float u_hue, u_sat, u_bright, u_speed, u_zoom, u_warp, u_glow, u_grain, u_flash, u_spin, u_size;
 uniform float u_a[6];
 uniform vec3 u_p0, u_p1, u_p2;
+uniform sampler2D u_audio;
+uniform vec2 u_mouse;
+uniform float u_crowd;
 
 float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
 float vnoise(vec2 p){
@@ -75,6 +83,20 @@ vec3 pal(float t){
   vec3 c = mix(u_p0, u_p1, smoothstep(0.0, 0.5, t));
   return mix(c, u_p2, smoothstep(0.5, 1.0, t));
 }
+// Audio texture: 32 bands wide, 64 rows high. Row 0 is the waveform; rows
+// 1..63 are the band history with the newest row first.
+vec2 audioCell(float x, float y, float rows){
+  float px = (floor(clamp(x, 0.0, 0.999) * 32.0) + 0.5) / 32.0;
+  float py = (floor(clamp(y, 0.0, 0.999) * rows) + 0.5) / 64.0;
+  return vec2(px, py);
+}
+float band(float x){ return texture2D(u_audio, audioCell(x, 0.0, 1.0)).r; }
+float wave(float x){ return texture2D(u_audio, vec2((floor(clamp(x, 0.0, 0.999) * 32.0) + 0.5) / 32.0, 0.5 / 64.0)).r * 2.0 - 1.0; }
+float history(float x, float y){
+  float px = (floor(clamp(x, 0.0, 0.999) * 32.0) + 0.5) / 32.0;
+  float py = (floor(clamp(y, 0.0, 0.999) * 63.0) + 1.5) / 64.0;
+  return texture2D(u_audio, vec2(px, py)).r;
+}
 
 "#;
 
@@ -86,6 +108,7 @@ void main(){
   vec2 p = uv * max(u_zoom, 0.05);
   float ca = cos(u_time * u_spin * 0.25), sa = sin(u_time * u_spin * 0.25);
   p = mat2(ca, -sa, sa, ca) * p;
+  p += u_mouse * 0.12 * (0.4 + u_warp);
   float t = u_time * 0.4 * max(u_speed, 0.03);
 
   vec2 r = shade(p, t);

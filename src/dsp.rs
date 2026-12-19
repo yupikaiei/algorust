@@ -82,6 +82,10 @@ pub struct Adsr {
     pub r: f32,
     pub level: f32,
     stage: u8, // 0 attack, 1 decay, 2 sustain, 3 release, 4 idle
+    k_d: f32,
+    k_r: f32,
+    cached_sr: f32,
+    coeff_ready: bool,
 }
 
 impl Adsr {
@@ -93,6 +97,20 @@ impl Adsr {
             r,
             level: 0.0,
             stage: 0,
+            k_d: 0.0,
+            k_r: 0.0,
+            cached_sr: 0.0,
+            coeff_ready: false,
+        }
+    }
+
+    #[inline]
+    fn refresh_coeffs(&mut self, sr: f32) {
+        if !self.coeff_ready || (self.cached_sr - sr).abs() > 0.01 {
+            self.k_d = coeff(self.d, sr);
+            self.k_r = coeff(self.r, sr);
+            self.cached_sr = sr;
+            self.coeff_ready = true;
         }
     }
 
@@ -121,7 +139,8 @@ impl Adsr {
                 }
             }
             1 => {
-                let k = coeff(self.d, sr);
+                self.refresh_coeffs(sr);
+                let k = self.k_d;
                 self.level += (self.s - self.level) * k;
                 if (self.level - self.s).abs() < 0.001 {
                     self.level = self.s;
@@ -132,7 +151,8 @@ impl Adsr {
                 self.level = self.s;
             }
             3 => {
-                let k = coeff(self.r, sr);
+                self.refresh_coeffs(sr);
+                let k = self.k_r;
                 self.level += (0.0 - self.level) * k;
                 if self.level < 0.0004 {
                     self.level = 0.0;
@@ -155,10 +175,22 @@ fn coeff(time: f32, sr: f32) -> f32 {
 }
 
 /// Topology-preserving state-variable filter (Zavalishin/Simper).
+///
+/// The coefficients depend on cutoff/res/sr and are cached: recomputing
+/// `tan()` every sample for every voice was the single biggest CPU cost in
+/// the engine. Cutoff moves smaller than ~0.2% (inaudible) reuse the cache.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Svf {
     ic1: f32,
     ic2: f32,
+    a1: f32,
+    a2: f32,
+    a3: f32,
+    k: f32,
+    cached_cut: f32,
+    cached_res: f32,
+    cached_sr: f32,
+    valid: bool,
 }
 
 impl Svf {
@@ -170,12 +202,27 @@ impl Svf {
     #[inline]
     pub fn process(&mut self, x: f32, cutoff: f32, res: f32, sr: f32) -> (f32, f32, f32) {
         let cutoff = cutoff.clamp(20.0, sr * 0.45);
-        let g = (std::f32::consts::PI * cutoff / sr).tan();
-        let q = 0.5 + 9.0 * res.clamp(0.0, 1.0);
-        let k = 1.0 / q;
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        let a3 = g * a2;
+        let res = res.clamp(0.0, 1.0);
+        let tol = self.cached_cut * 0.002 + 0.15;
+        if !self.valid
+            || (cutoff - self.cached_cut).abs() > tol
+            || (res - self.cached_res).abs() > 0.003
+            || (sr - self.cached_sr).abs() > 0.5
+        {
+            let g = (std::f32::consts::PI * cutoff / sr).tan();
+            let q = 0.5 + 9.0 * res;
+            let k = 1.0 / q;
+            let a1 = 1.0 / (1.0 + g * (g + k));
+            self.k = k;
+            self.a1 = a1;
+            self.a2 = g * a1;
+            self.a3 = g * self.a2;
+            self.cached_cut = cutoff;
+            self.cached_res = res;
+            self.cached_sr = sr;
+            self.valid = true;
+        }
+        let (a1, a2, a3, k) = (self.a1, self.a2, self.a3, self.k);
         let v3 = x - self.ic2;
         let v1 = a1 * self.ic1 + a2 * v3;
         let v2 = self.ic2 + a2 * self.ic1 + a3 * v3;
@@ -339,6 +386,10 @@ impl Reverb {
 pub struct Onepole {
     x1: f32,
     y1: f32,
+    a: f32,
+    cached_cut: f32,
+    cached_sr: f32,
+    valid: bool,
 }
 
 impl Onepole {
@@ -348,9 +399,16 @@ impl Onepole {
     }
     #[inline]
     pub fn hp(&mut self, x: f32, cutoff: f32, sr: f32) -> f32 {
-        let rc = 1.0 / (std::f32::consts::TAU * cutoff.max(10.0));
-        let dt = 1.0 / sr;
-        let a = rc / (rc + dt);
+        let cutoff = cutoff.max(10.0);
+        if !self.valid || (cutoff - self.cached_cut).abs() > 0.01 || (sr - self.cached_sr).abs() > 0.5 {
+            let rc = 1.0 / (std::f32::consts::TAU * cutoff);
+            let dt = 1.0 / sr;
+            self.a = rc / (rc + dt);
+            self.cached_cut = cutoff;
+            self.cached_sr = sr;
+            self.valid = true;
+        }
+        let a = self.a;
         let y = a * (self.y1 + x - self.x1);
         self.x1 = x;
         self.y1 = y;
@@ -366,7 +424,18 @@ impl Onepole {
     }
 }
 
+/// Cheap sine for modulation (LFOs, chorus): max error ~0.001, no libm call.
 #[inline]
+pub fn fast_sin(x: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let mut x = x - (x / TAU).floor() * TAU;
+    if x > PI {
+        x -= TAU;
+    }
+    let y = 1.273_239_5 * x - 0.405_284_74 * x * x.abs();
+    0.225 * (y * y.abs() - y) + y
+}
+
 pub fn midi_pitch(semitones: f32) -> f32 {
     2.0f32.powf(semitones / 12.0)
 }
@@ -792,5 +861,20 @@ mod conv_tests {
             "right impulse at 20: {}",
             out_r[CONV_N + 20]
         );
+    }
+}
+
+
+#[cfg(test)]
+mod fast_sin_tests {
+    use super::fast_sin;
+
+    #[test]
+    fn fast_sin_stays_close_everywhere() {
+        for i in 0..200 {
+            let x = i as f32 * 0.1 - 10.0;
+            let err = (fast_sin(x) - x.sin()).abs();
+            assert!(err < 0.002, "x={x} fast={} sin={} err={err}", fast_sin(x), x.sin());
+        }
     }
 }

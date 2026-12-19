@@ -1153,11 +1153,15 @@ fn frame_json(shared: &Shared) -> Json {
         (c.energy(now), c.people(now))
     };
 
+    let bpm = patch
+        .as_ref()
+        .map(|p| p.bpm)
+        .unwrap_or_else(|| meters.bpm() as f64);
     let env = SignalEnv {
         time: meters.time() as f64,
         bar: meters.bar() as f64,
         beat: meters.beat() as f64,
-        bpm: meters.bpm() as f64,
+        bpm,
         amps,
         hits,
         crowd,

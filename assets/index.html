@@ -891,6 +891,11 @@ let dprCap = (() => {
   const v = parseFloat(localStorage.getItem("dprCap") || "2");
   return [2, 1.5, 1, 0.67].includes(v) ? v : 2;
 })();
+// Keep the internal render target at or below 1600x900 worth of pixels: the
+// CSS canvas still fills the screen and the browser upscales it. This caps
+// GPU memory (each FBO is w*h*4 bytes) and keeps the multi-pass pipeline fast
+// on Retina displays.
+const MAX_PIXELS = 1600 * 900;
 
 const ptr = { x: 0, y: 0, tx: 0, ty: 0 };
 function setPtr(cx, cy){
@@ -1050,13 +1055,22 @@ function destroyTargets(){
   if (T.pstates) T.pstates.forEach(delTarget);
   G.targets = null;
 }
+function ensureTarget(T, key, w, h, opts){
+  let t = T[key];
+  if (t && t.w === w && t.h === h) return t;
+  if (t) delTarget(t);
+  t = makeTarget(w, h, opts);
+  clearTarget(t);
+  T[key] = t;
+  return t;
+}
 function buildTargets(w, h){
   destroyTargets();
   const bw = Math.max(1, Math.floor(w / 2)), bh = Math.max(1, Math.floor(h / 2));
   const T = { w, h, bw, bh };
   T.scene = makeTarget(w, h);
-  T.layer = makeTarget(w, h);
-  T.overlay = makeTarget(w, h);
+  T.layer = null;
+  T.overlay = null;
   T.trailA = makeTarget(w, h);
   T.trailB = makeTarget(w, h);
   T.trail = [T.trailA, T.trailB];
@@ -1064,7 +1078,7 @@ function buildTargets(w, h){
   T.bright = makeTarget(bw, bh);
   T.blurH = makeTarget(bw, bh);
   T.blurV = makeTarget(bw, bh);
-  T.particle = makeTarget(w, h);
+  T.particle = null;
   T.pstates = [null, null];
   if (gpuFloat && G.prog.pinit){
     try {
@@ -1079,7 +1093,7 @@ function buildTargets(w, h){
     }
   }
   G.targets = T;
-  ["scene","layer","overlay","trailA","trailB","bright","blurH","blurV","particle"].forEach(k => clearTarget(T[k]));
+  ["scene","trailA","trailB","bright","blurH","blurV"].forEach(k => clearTarget(T[k]));
 }
 
 function initGL(preserve){
@@ -1175,8 +1189,14 @@ async function loadCustom(force){
 
 function resize(){
   const dpr = Math.min(devicePixelRatio || 1, dprCap);
-  const w = Math.max(1, Math.floor(innerWidth * dpr));
-  const h = Math.max(1, Math.floor(innerHeight * dpr));
+  let w = Math.max(1, Math.floor(innerWidth * dpr));
+  let h = Math.max(1, Math.floor(innerHeight * dpr));
+  const pixels = w * h;
+  if (pixels > MAX_PIXELS){
+    const s = Math.sqrt(MAX_PIXELS / pixels);
+    w = Math.max(1, Math.floor(w * s));
+    h = Math.max(1, Math.floor(h * s));
+  }
   if (canvas.width !== w || canvas.height !== h){
     canvas.width = w;
     canvas.height = h;
@@ -1264,50 +1284,66 @@ function draw(){
   const baseMode = cur.shader === "custom" ? 0 : Math.max(0, SHADERS.indexOf(cur.shader));
   drawPass(basePr, T.scene, T.w, T.h, (pr) => setStd(pr, baseMode, S));
 
-  // 2. Secondary built-in layer.
+  // 2. Secondary built-in layer (half resolution, additive).
   let hasLayer = false;
   const li = SHADERS.indexOf(layerName);
   if (layerName && layerName !== "none" && layerName !== "custom" && li >= 0 && layerMix > 0.001){
-    drawPass(G.prog.builtin, T.layer, T.w, T.h, (pr) => setStd(pr, li, S));
+    ensureTarget(T, "layer", T.bw, T.bh);
+    const SL = { w: T.bw, h: T.bh, t: S.t, hue: S.hue, sat: S.sat, bright: S.bright,
+      speed: S.speed, zoom: S.zoom, warp: S.warp, glow: S.glow, grain: S.grain,
+      flash: S.flash, spin: S.spin, size: S.size, pal: S.pal, a: S.a,
+      mx: S.mx, my: S.my, crowd: S.crowd };
+    drawPass(G.prog.builtin, T.layer, T.bw, T.bh, (pr) => setStd(pr, li, SL));
     hasLayer = true;
   }
 
-  // 3. Custom shader as an additive overlay on top of a built-in base.
+  // 3. Custom shader as an additive overlay on top of a built-in base (half res).
   let hasOverlay = false;
   if (customProgram && cur.shader !== "custom" && overlayAmt > 0.001){
-    drawPass(customProgram, T.overlay, T.w, T.h, (pr) => setStd(pr, 0, S));
+    ensureTarget(T, "overlay", T.bw, T.bh);
+    const SO = { w: T.bw, h: T.bh, t: S.t, hue: S.hue, sat: S.sat, bright: S.bright,
+      speed: S.speed, zoom: S.zoom, warp: S.warp, glow: S.glow, grain: S.grain,
+      flash: S.flash, spin: S.spin, size: S.size, pal: S.pal, a: S.a,
+      mx: S.mx, my: S.my, crowd: S.crowd };
+    drawPass(customProgram, T.overlay, T.bw, T.bh, (pr) => setStd(pr, 0, SO));
     hasOverlay = true;
   }
 
-  // 4. Feedback trails (ping-pong).
-  const prev = T.trail[T.trailIdx];
-  const outTrail = T.trail[1 - T.trailIdx];
-  drawPass(G.prog.trail, outTrail, T.w, T.h, (pr) => {
-    u2(pr, "u_res", T.w, T.h); u1(pr, "u_time", S.t);
-    u1(pr, "u_trails", trails); u1(pr, "u_warp", S.warp);
-    u1v(pr, "u_a", S.a);
-    bindTexUnit(0, T.scene.tex); bindTexUnit(1, prev.tex);
-    u1i(pr, "u_scene", 0); u1i(pr, "u_prev", 1);
-  });
-  T.trailIdx = 1 - T.trailIdx;
-  const sceneTex = outTrail.tex;
+  // 4. Feedback trails (ping-pong), skipped entirely when off.
+  let sceneTex = T.scene.tex;
+  if (trails > 0.005){
+    const prev = T.trail[T.trailIdx];
+    const outTrail = T.trail[1 - T.trailIdx];
+    drawPass(G.prog.trail, outTrail, T.w, T.h, (pr) => {
+      u2(pr, "u_res", T.w, T.h); u1(pr, "u_time", S.t);
+      u1(pr, "u_trails", trails); u1(pr, "u_warp", S.warp);
+      u1v(pr, "u_a", S.a);
+      bindTexUnit(0, T.scene.tex); bindTexUnit(1, prev.tex);
+      u1i(pr, "u_scene", 0); u1i(pr, "u_prev", 1);
+    });
+    T.trailIdx = 1 - T.trailIdx;
+    sceneTex = outTrail.tex;
+  }
 
   // 5. Bloom: bright-pass then separable blur at half resolution.
-  drawPass(G.prog.bright, T.bright, T.bw, T.bh, (pr) => {
-    u2(pr, "u_res", T.bw, T.bh);
-    bindTexUnit(0, sceneTex); u1i(pr, "u_tex", 0);
-    u1(pr, "u_threshold", 0.55);
-  });
-  drawPass(G.prog.blur, T.blurH, T.bw, T.bh, (pr) => {
-    u2(pr, "u_res", T.bw, T.bh);
-    bindTexUnit(0, T.bright.tex); u1i(pr, "u_tex", 0);
-    u2(pr, "u_dir", 1 / T.bw, 0);
-  });
-  drawPass(G.prog.blur, T.blurV, T.bw, T.bh, (pr) => {
-    u2(pr, "u_res", T.bw, T.bh);
-    bindTexUnit(0, T.blurH.tex); u1i(pr, "u_tex", 0);
-    u2(pr, "u_dir", 0, 1 / T.bh);
-  });
+  let bloomOn = bloom > 0.002;
+  if (bloomOn){
+    drawPass(G.prog.bright, T.bright, T.bw, T.bh, (pr) => {
+      u2(pr, "u_res", T.bw, T.bh);
+      bindTexUnit(0, sceneTex); u1i(pr, "u_tex", 0);
+      u1(pr, "u_threshold", 0.55);
+    });
+    drawPass(G.prog.blur, T.blurH, T.bw, T.bh, (pr) => {
+      u2(pr, "u_res", T.bw, T.bh);
+      bindTexUnit(0, T.bright.tex); u1i(pr, "u_tex", 0);
+      u2(pr, "u_dir", 1 / T.bw, 0);
+    });
+    drawPass(G.prog.blur, T.blurV, T.bw, T.bh, (pr) => {
+      u2(pr, "u_res", T.bw, T.bh);
+      bindTexUnit(0, T.blurH.tex); u1i(pr, "u_tex", 0);
+      u2(pr, "u_dir", 0, 1 / T.bh);
+    });
+  }
 
   // 6. GPGPU particles: curl advection + kick burst, rendered as points.
   let particlesOn = false;
@@ -1320,6 +1356,7 @@ function draw(){
       u1v(pr, "u_a", S.a);
     });
     T.pidx = 1 - T.pidx;
+    ensureTarget(T, "particle", T.w, T.h);
     gl.bindFramebuffer(gl.FRAMEBUFFER, T.particle.fbo);
     gl.viewport(0, 0, T.w, T.h);
     gl.clearColor(0, 0, 0, 1);
@@ -1346,16 +1383,16 @@ function draw(){
   drawPass(G.prog.comp, null, T.w, T.h, (pr) => {
     u2(pr, "u_res", T.w, T.h); u1(pr, "u_time", S.t);
     u1(pr, "u_glitch", glitch); u1(pr, "u_aberration", aberr); u1(pr, "u_scan", scan);
-    u1(pr, "u_bloom", bloom);
-    u1(pr, "u_layer_mix", hasLayer ? layerMix : 0);
-    u1(pr, "u_overlay", hasOverlay ? overlayAmt : 0);
-    u1(pr, "u_particles", particlesOn ? particleAmt : 0);
+    u1(pr, "u_bloom", bloomOn ? bloom : 0);
+    u1(pr, "u_layer_mix", hasLayer && T.layer ? layerMix : 0);
+    u1(pr, "u_overlay", hasOverlay && T.overlay ? overlayAmt : 0);
+    u1(pr, "u_particles", particlesOn && T.particle ? particleAmt : 0);
     u1(pr, "u_kick", S.a[0]); u1(pr, "u_crowd", crowd);
     bindTexUnit(0, sceneTex); u1i(pr, "u_scene", 0);
-    bindTexUnit(1, T.blurV.tex); u1i(pr, "u_bloomTex", 1);
-    bindTexUnit(2, hasLayer ? T.layer.tex : T.scene.tex); u1i(pr, "u_layerTex", 2);
-    bindTexUnit(3, hasOverlay ? T.overlay.tex : T.scene.tex); u1i(pr, "u_overlayTex", 3);
-    bindTexUnit(4, particlesOn ? T.particle.tex : T.scene.tex); u1i(pr, "u_particleTex", 4);
+    bindTexUnit(1, bloomOn ? T.blurV.tex : sceneTex); u1i(pr, "u_bloomTex", 1);
+    bindTexUnit(2, hasLayer && T.layer ? T.layer.tex : sceneTex); u1i(pr, "u_layerTex", 2);
+    bindTexUnit(3, hasOverlay && T.overlay ? T.overlay.tex : sceneTex); u1i(pr, "u_overlayTex", 3);
+    bindTexUnit(4, particlesOn && T.particle ? T.particle.tex : sceneTex); u1i(pr, "u_particleTex", 4);
   });
 
   frames++;

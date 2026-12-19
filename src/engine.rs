@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::automation::{Param, Ramp};
-use crate::dsp::{Adsr, ConvReverb, Delay, Onepole, Reverb, Rng, Svf, midi_pitch};
+use crate::dsp::{Adsr, ConvReverb, Delay, Onepole, Reverb, Rng, Svf, fast_sin, midi_pitch};
 use crate::patch::{Drum, LfoShape, NoteStep, Patch, Wave};
 use crate::settings::Settings;
 
@@ -285,6 +285,10 @@ struct TrackRt {
     last_hz: f32,
     /// Round-robin hit counter for sample banks.
     rr: usize,
+    /// Arrangement variant cache: refreshed once per bar, not per sample.
+    cached_bar: i64,
+    sel: Option<usize>,
+    cycle: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -301,10 +305,17 @@ struct Voice {
     freq: f32,
     amp: f32,
     pan: f32,
+    /// Equal-power pan gains, cached instead of recomputed with trig per sample.
+    pan_l: f32,
+    pan_r: f32,
+    /// Per-unison detune ratios, cached instead of calling powf per sample.
+    ratios: [f32; 8],
     env: Adsr,
     filt: Svf,
     hp: Onepole,
     cut: f32,
+    cut_val: f32,
+    cut_hold: u8,
     res: f32,
     fenv: f32,
     drive: f32,
@@ -339,6 +350,7 @@ struct Voice {
     lfo_rand: f32,
     /// Per-voice bitcrush state (left + right for stereo samples).
     crush_level: f32,
+    crush_steps: f32,
     crush_phase: f32,
     crush_held: f32,
     crush_phase_r: f32,
@@ -359,6 +371,14 @@ struct Voice {
 }
 
 impl Voice {
+    #[inline]
+    fn update_pan_gains(&mut self) {
+        let pan = self.pan.clamp(-1.0, 1.0);
+        let angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+        self.pan_l = angle.cos();
+        self.pan_r = angle.sin();
+    }
+
     fn silent(track: usize) -> Self {
         Self {
             active: false,
@@ -373,10 +393,15 @@ impl Voice {
             freq: 110.0,
             amp: 0.0,
             pan: 0.0,
+            pan_l: std::f32::consts::FRAC_1_SQRT_2,
+            pan_r: std::f32::consts::FRAC_1_SQRT_2,
+            ratios: [1.0; 8],
             env: Adsr::new(0.005, 0.2, 0.5, 0.2),
             filt: Svf::default(),
             hp: Onepole::default(),
             cut: 2000.0,
+            cut_val: 2000.0,
+            cut_hold: 0,
             res: 0.2,
             fenv: 0.0,
             drive: 0.0,
@@ -402,6 +427,7 @@ impl Voice {
             lfo_shape: LfoShape::Sine,
             lfo_rand: 0.0,
             crush_level: 0.0,
+            crush_steps: 1.0,
             crush_phase: 0.0,
             crush_held: 0.0,
             crush_phase_r: 0.0,
@@ -434,7 +460,7 @@ impl Voice {
         let mut wcut = 0.0;
         if self.lfo_depth != 0.0 || self.lfo_cut != 0.0 {
             let raw = match self.lfo_shape {
-                LfoShape::Sine => (self.lfo_phase * TAU).sin(),
+                LfoShape::Sine => fast_sin(self.lfo_phase * TAU),
                 LfoShape::Tri => 1.0 - 4.0 * (self.lfo_phase - 0.5).abs(),
                 LfoShape::Saw => 2.0 * self.lfo_phase - 1.0,
                 LfoShape::Square => {
@@ -517,8 +543,7 @@ impl Voice {
             };
             self.pos += self.step;
             if self.cut_set {
-                let cutoff =
-                    (self.cut * 2.0f32.powf(self.fenv * e + wcut)).clamp(25.0, 19000.0);
+                let cutoff = self.voice_cutoff(e, wcut);
                 let (lp, _, _) = self.filt.process(out_l, cutoff, self.res, sr);
                 out_l = lp;
                 if stereo {
@@ -579,14 +604,12 @@ impl Voice {
             target = self.glide_from * (self.freq / self.glide_from).powf(t);
             self.glide_t += 1.0 / sr;
         }
+        // One pitch ratio for the whole voice per sample; per-oscillator
+        // detune was baked into `ratios` at spawn (no powf per unison).
+        let pitch_ratio = if wob != 0.0 { midi_pitch(wob) } else { 1.0 };
+        let base_dt = (target * pitch_ratio) / sr;
         for i in 0..n {
-            let spread = if n == 1 {
-                0.0
-            } else {
-                self.detune * (i as f32 / (n - 1) as f32 - 0.5) * 2.0
-            };
-            let f = target * midi_pitch(spread + wob);
-            let dt = (f / sr).clamp(0.0, 0.49);
+            let dt = (base_dt * self.ratios[i]).clamp(0.0, 0.49);
             let mut ph = self.phases[i] + dt;
             if ph >= 1.0 {
                 ph -= 1.0;
@@ -607,14 +630,18 @@ impl Voice {
         let shaped = if self.wave == Wave::Vox {
             // Formant voice: the saw source excites three vowel formants (ah).
             // `cutoff` shifts the formants (1000 = natural voice), `lfo_cut` moves them.
-            let scale = (self.cut / 1000.0).clamp(0.35, 2.5) * 2.0f32.powf(wcut);
+            let scale = if wcut == 0.0 {
+                (self.cut / 1000.0).clamp(0.35, 2.5)
+            } else {
+                (self.cut / 1000.0).clamp(0.35, 2.5) * 2.0f32.powf(wcut)
+            };
             let r = (0.55 + self.res * 0.4).clamp(0.05, 0.95);
             let (_, b1, _) = self.fmt[0].process(acc, 700.0 * scale, r, sr);
             let (_, b2, _) = self.fmt[1].process(acc, 1220.0 * scale, r * 0.9, sr);
             let (_, b3, _) = self.fmt[2].process(acc, 2600.0 * scale, r * 0.8, sr);
             (b1 + b2 * 0.7 + b3 * 0.45) * 1.5
         } else {
-            let cutoff = (self.cut * 2.0f32.powf(self.fenv * e + wcut)).clamp(25.0, 19000.0);
+            let cutoff = self.voice_cutoff(e, wcut);
             let (lp, _, hp) = self.filt.process(acc, cutoff, self.res, sr);
             match self.wave {
                 Wave::Noise => hp,
@@ -626,6 +653,23 @@ impl Voice {
     }
 
     /// Per-voice post effects: bitcrush + chorus on the left/mono channel.
+    /// Filter cutoff for this sample, held for 16 samples when modulated:
+    /// coefficient caches already quantise it, and this avoids a powf per
+    /// sample per voice for every filter-envelope track.
+    #[inline]
+    fn voice_cutoff(&mut self, e: f32, wcut: f32) -> f32 {
+        if self.fenv == 0.0 && wcut == 0.0 {
+            return self.cut.clamp(25.0, 19000.0);
+        }
+        if self.cut_hold == 0 {
+            self.cut_val = (self.cut * 2.0f32.powf(self.fenv * e + wcut)).clamp(25.0, 19000.0);
+            self.cut_hold = 15;
+        } else {
+            self.cut_hold -= 1;
+        }
+        self.cut_val
+    }
+
     #[inline]
     fn fx(&mut self, x: f32, sr: f32) -> f32 {
         self.fx_ch(x, sr, false)
@@ -683,7 +727,7 @@ impl Voice {
                 if *phase_ref >= 1.0 {
                     *phase_ref -= 1.0;
                 }
-                let d = 0.012 + 0.008 * depth * (1.0 + (phase * TAU).sin()) * 0.5;
+                let d = 0.012 + 0.008 * depth * (1.0 + fast_sin(phase * TAU)) * 0.5;
                 let delay = ((d * sr) as usize).clamp(1, n - 2);
                 let read = (*pos_ref + n - delay) % n;
                 let wet = buf[read];
@@ -825,6 +869,9 @@ pub struct Engine {
     meters: Arc<Meters>,
     voices: Vec<Voice>,
     track_rt: Vec<TrackRt>,
+    /// Indices of voices that were active at last spawn/render. Iterating this
+    /// instead of all 256 slots keeps the per-sample mix loop cache-friendly.
+    active_voices: Vec<usize>,
     clock: f64,
     time: f64,
     rng: Rng,
@@ -840,6 +887,15 @@ pub struct Engine {
     spec_buf: Vec<f32>,
     spec_win: Vec<f32>,
     spec_pos: usize,
+    /// Arrangement "is this track on" cache, refreshed once per bar.
+    arr_targets: Vec<bool>,
+    arr_bar: i64,
+    /// Cached master/track coefficients (constant for a patch + sample rate).
+    eq_lo_k: f32,
+    eq_hi_k: f32,
+    comp_atk: f32,
+    comp_rel: f32,
+    lim_rel: f32,
     meter_phase: u32,
     seq_guard: u32,
     dc_l: Onepole,
@@ -891,6 +947,9 @@ impl Engine {
                 last_deg: 0,
                 last_hz: 0.0,
                 rr: 0,
+                cached_bar: -1,
+                sel: None,
+                cycle: t.len_steps().max(1),
             });
         }
         let seed = patch.seed as u32 ^ 0x51ED_2701;
@@ -898,6 +957,11 @@ impl Engine {
         let conv = patch.ir.as_ref().map(|ir| {
             ConvReverb::new(&ir.data, ir.data_r.as_deref(), ir.rate, sr)
         });
+        let eq_lo_k = 10f32.powf(patch.eq_low as f32 / 20.0) - 1.0;
+        let eq_hi_k = 10f32.powf(patch.eq_high as f32 / 20.0) - 1.0;
+        let comp_atk = (-1.0 / (sr * 0.008)).exp();
+        let comp_rel = (-1.0 / (sr * 0.15)).exp();
+        let lim_rel = (-1.0 / (sr * 0.06)).exp();
         let e = Self {
             sr,
             patch,
@@ -907,6 +971,7 @@ impl Engine {
                 .map(|i| Voice::silent(i % n.max(1)))
                 .collect(),
             track_rt,
+            active_voices: Vec::with_capacity(64),
             clock: 0.0,
             time: 0.0,
             rng: Rng::new(seed),
@@ -922,6 +987,13 @@ impl Engine {
                 .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / 1023.0).cos())
                 .collect(),
             spec_pos: 0,
+            arr_targets: vec![true; n],
+            arr_bar: -1,
+            eq_lo_k,
+            eq_hi_k,
+            comp_atk,
+            comp_rel,
+            lim_rel,
             meter_phase: 0,
             seq_guard: 0,
             dc_l: Onepole::default(),
@@ -1035,13 +1107,17 @@ impl Engine {
         for x in self.track_r[..n_tracks].iter_mut() {
             *x = 0.0;
         }
-        for i in 0..self.voices.len() {
+        let mut ai = 0usize;
+        while ai < self.active_voices.len() {
+            let i = self.active_voices[ai];
             if !self.voices[i].active {
+                self.active_voices.swap_remove(ai);
                 continue;
             }
             let (vl, vr) = self.voices[i].render(self.sr);
             if !vl.is_finite() || !vr.is_finite() {
                 self.voices[i].active = false;
+                self.active_voices.swap_remove(ai);
                 continue;
             }
             let stereo = self.voices[i]
@@ -1066,10 +1142,10 @@ impl Engine {
                 };
                 (g * bl, gr * br, (g + gr) * 0.5)
             } else {
-                // Keep the historical mono arithmetic order bit-for-bit.
+                // Keep the historical mono arithmetic order; pan gains are
+                // cached on the voice instead of computing sin/cos per sample.
                 let s = vl * fader * arr * duck_gain;
-                let angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
-                (s * angle.cos(), s * angle.sin(), s)
+                (s * self.voices[i].pan_l, s * self.voices[i].pan_r, s)
             };
             if let Some(list) = stems.as_mut() {
                 list.push((ti, sl, sr));
@@ -1091,6 +1167,11 @@ impl Engine {
             if ti < self.amp_acc.len() {
                 self.amp_acc[ti] += mono.abs();
             }
+            if self.voices[i].active {
+                ai += 1;
+            } else {
+                self.active_voices.swap_remove(ai);
+            }
         }
 
         // Per-track mix bus: shelves and a gentle compressor, then sum.
@@ -1105,8 +1186,16 @@ impl Engine {
                 continue;
             }
             if p.eq_low.abs() > 1e-4 || p.eq_high.abs() > 1e-4 {
-                let lo_k = 10f32.powf(p.eq_low / 20.0) - 1.0;
-                let hi_k = 10f32.powf(p.eq_high / 20.0) - 1.0;
+                let lo_k = if p.eq_low.abs() > 1e-4 {
+                    10f32.powf(p.eq_low / 20.0) - 1.0
+                } else {
+                    0.0
+                };
+                let hi_k = if p.eq_high.abs() > 1e-4 {
+                    10f32.powf(p.eq_high / 20.0) - 1.0
+                } else {
+                    0.0
+                };
                 let low = lft - self.trk_lo_l[ti].hp(lft, 120.0, self.sr);
                 let high = self.trk_hi_l[ti].hp(lft, 8000.0, self.sr);
                 lft += low * lo_k + high * hi_k;
@@ -1118,8 +1207,8 @@ impl Engine {
                 let det = lft.abs().max(rgt.abs());
                 let thr = 0.22;
                 let target = if det > thr { (thr / det).sqrt() } else { 1.0 };
-                let atk = (-1.0 / (self.sr * 0.008)).exp();
-                let rel = (-1.0 / (self.sr * 0.15)).exp();
+                let atk = self.comp_atk;
+                let rel = self.comp_rel;
                 let cg = &mut self.trk_comp[ti];
                 let coef = if target < *cg { atk } else { rel };
                 *cg = target + (*cg - target) * coef;
@@ -1193,8 +1282,8 @@ impl Engine {
         let sr = self.sr;
 
         // Shelves: split with one-pole high-passes, then recombine.
-        let lo_k = 10f32.powf(self.patch.eq_low / 20.0) - 1.0;
-        let hi_k = 10f32.powf(self.patch.eq_high / 20.0) - 1.0;
+        let lo_k = self.eq_lo_k;
+        let hi_k = self.eq_hi_k;
         if lo_k.abs() > 1e-4 || hi_k.abs() > 1e-4 {
             for (x, lo, hi) in [
                 (&mut l, &mut self.eq_lo_l, &mut self.eq_hi_l),
@@ -1215,9 +1304,11 @@ impl Engine {
             let det = l.abs().max(r.abs());
             let thr = 0.18; // ≈ -15 dBFS
             let target = if det > thr { (thr / det).sqrt() } else { 1.0 };
-            let atk = (-1.0 / (sr * 0.008)).exp();
-            let rel = (-1.0 / (sr * 0.15)).exp();
-            let coef = if target < self.comp_gain { atk } else { rel };
+            let coef = if target < self.comp_gain {
+                self.comp_atk
+            } else {
+                self.comp_rel
+            };
             self.comp_gain = target + (self.comp_gain - target) * coef;
             let g = 1.0 - glue * (1.0 - self.comp_gain);
             let makeup = 1.0 + glue * 0.35;
@@ -1230,7 +1321,7 @@ impl Engine {
         if peak > ceil {
             self.lim_gain = self.lim_gain.min(ceil / peak);
         } else {
-            self.lim_gain += (1.0 - self.lim_gain) * (-1.0 / (sr * 0.06)).exp();
+            self.lim_gain += (1.0 - self.lim_gain) * self.lim_rel;
         }
         let n = self.look_l.len();
         if n > 0 {
@@ -1247,25 +1338,34 @@ impl Engine {
 
     fn schedule(&mut self, spb: f64) {
         let n_tracks = self.patch.tracks.len().min(self.track_rt.len());
+        let bar = self.clock / 4.0;
+        let bar_i = bar.floor() as i64;
         for ti in 0..n_tracks {
-            let trk = &self.patch.tracks[ti];
-            let swing = trk.swing.unwrap_or(self.patch.swing);
-            let step_beats = trk.step_beats.max(1e-4);
-            // A written arrangement can ask for a different rhythm in this bar.
-            let sel = self
-                .patch
-                .variant_at(&trk.name, self.clock / 4.0)
-                .map(|v| v.saturating_sub(1));
-            let cycle = trk.variant_len(sel).max(1);
-            let chance = trk.chance;
-            let humanize = trk.humanize;
-            self.trig_buf.clear();
-            for _ in 0..128 {
+            // Arrangement lookups are per-bar, not per-sample. Scanning the
+            // arrangement and comparing track names 48 000 times a second was
+            // a dominant CPU cost on large patches.
+            if self.track_rt[ti].cached_bar != bar_i {
+                let (sel, cycle) = {
+                    let trk = &self.patch.tracks[ti];
+                    let sel = self
+                        .patch
+                        .variant_at(&trk.name, bar)
+                        .map(|v| v.saturating_sub(1));
+                    let cycle = trk.variant_len(sel).max(1);
+                    (sel, cycle)
+                };
                 let rt = &mut self.track_rt[ti];
-                if rt.step >= cycle {
-                    rt.step = 0;
-                    rt.base_time += cycle as f64 * step_beats;
-                }
+                rt.cached_bar = bar_i;
+                rt.sel = sel;
+                rt.cycle = cycle;
+            }
+            // Fast path: is the next step due? This runs per sample, so it must
+            // stay to a few float comparisons and no pattern or arrangement work.
+            let due = {
+                let trk = &self.patch.tracks[ti];
+                let rt = &self.track_rt[ti];
+                let step_beats = rt.step_beats.max(1e-4);
+                let swing = trk.swing.unwrap_or(self.patch.swing);
                 let idx = rt.step;
                 let swing_off = if idx % 2 == 1 {
                     (swing - 0.5) * 2.0 * step_beats
@@ -1273,24 +1373,51 @@ impl Engine {
                     0.0
                 };
                 let when = rt.base_time + idx as f64 * step_beats + swing_off;
+                when <= self.clock
+            };
+            if !due {
+                continue;
+            }
+            self.trig_buf.clear();
+            for _ in 0..128 {
+                let cycle = self.track_rt[ti].cycle;
+                if self.track_rt[ti].step >= cycle {
+                    let sb = self.track_rt[ti].step_beats.max(1e-4);
+                    let rt = &mut self.track_rt[ti];
+                    rt.step = 0;
+                    rt.base_time += cycle as f64 * sb;
+                }
+                let step_beats = self.track_rt[ti].step_beats.max(1e-4);
+                let trk = &self.patch.tracks[ti];
+                let swing = trk.swing.unwrap_or(self.patch.swing);
+                let idx = self.track_rt[ti].step;
+                let swing_off = if idx % 2 == 1 {
+                    (swing - 0.5) * 2.0 * step_beats
+                } else {
+                    0.0
+                };
+                let when = self.track_rt[ti].base_time + idx as f64 * step_beats + swing_off;
                 if when > self.clock {
                     break;
                 }
+                let sel = self.track_rt[ti].sel;
                 let step = trk.variant_step(sel, idx);
                 let note = trk.variant_note(sel, idx);
-                rt.step += 1;
+                self.track_rt[ti].step += 1;
                 if !step.on {
                     continue;
                 }
+                let chance = trk.chance;
+                let humanize = trk.humanize;
                 if chance < 1.0 && self.rng.unipolar() > chance {
                     continue;
                 }
                 let deg = match note {
                     NoteStep::Deg(d) => {
-                        rt.last_deg = d;
+                        self.track_rt[ti].last_deg = d;
                         d
                     }
-                    NoteStep::Hold => rt.last_deg,
+                    NoteStep::Hold => self.track_rt[ti].last_deg,
                     NoteStep::Rest => {
                         if trk.params.drum.is_none() {
                             continue;
@@ -1318,8 +1445,8 @@ impl Engine {
                 } else {
                     0
                 };
-                let rr = rt.rr;
-                rt.rr = rr.wrapping_add(1);
+                let rr = self.track_rt[ti].rr;
+                self.track_rt[ti].rr = rr.wrapping_add(1);
                 self.trig_buf.push(Trigger {
                     track: ti,
                     deg,
@@ -1394,8 +1521,12 @@ impl Engine {
             let freq = (root * midi_pitch(semis)).clamp(8.0, 18000.0);
             let seed = self.rng.next_u32() | 1;
             let phases: [f32; 8] = std::array::from_fn(|_| self.rng.unipolar());
+            let was_active = self.voices[vidx].active;
             let v = &mut self.voices[vidx];
             v.active = true;
+            if !was_active {
+                self.active_voices.push(vidx);
+            }
             self.voices_started += 1;
             v.track = ti;
             v.drum = drum;
@@ -1410,7 +1541,23 @@ impl Engine {
             // the patch or a live ramp, so held notes follow fades exactly.
             v.amp = tr.accent;
             v.pan = p.pan;
+            v.update_pan_gains();
+            {
+                let n = p.unison.clamp(1, 8) as usize;
+                for i in 0..8 {
+                    v.ratios[i] = if i < n && n > 1 {
+                        let spread = p.detune * (i as f32 / (n - 1) as f32 - 0.5) * 2.0;
+                        midi_pitch(spread)
+                    } else {
+                        1.0
+                    };
+                }
+            }
+            v.unison = p.unison;
+            v.detune = p.detune;
             v.cut = p.cutoff;
+            v.cut_val = p.cutoff;
+            v.cut_hold = 0;
             v.res = p.res;
             v.fenv = p.fenv;
             v.drive = p.drive;
@@ -1472,6 +1619,12 @@ impl Engine {
             v.hp = Onepole::default();
             v.fmt = [Svf::default(); 3];
             v.crush_level = p.crush;
+            v.crush_steps = if p.crush > 0.0 {
+                let bits = 16.0 - 13.0 * p.crush.clamp(0.0, 1.0);
+                2.0f32.powf((bits - 1.0).max(1.0))
+            } else {
+                1.0
+            };
             v.crush_phase = 0.0;
             v.crush_held = 0.0;
             v.crush_phase_r = 0.0;
@@ -1513,10 +1666,15 @@ impl Engine {
                     Param::Gain => {}
                     Param::Cutoff => {
                         v.cut = val;
+                        v.cut_val = val;
+                        v.cut_hold = 0;
                         v.cut_set = true;
                     }
                     Param::Res => v.res = val.clamp(0.0, 1.0),
-                    Param::Pan => v.pan = val.clamp(-1.0, 1.0),
+                    Param::Pan => {
+                        v.pan = val.clamp(-1.0, 1.0);
+                        v.update_pan_gains();
+                    }
                     Param::Fenv => v.fenv = val,
                     Param::SendDelay => v.send_delay = val.clamp(0.0, 1.0),
                     Param::SendRev => v.send_rev = val.clamp(0.0, 1.0),
@@ -1533,7 +1691,16 @@ impl Engine {
                             v.step = (smp.rate / self.sr) as f64 * midi_pitch(semis) as f64;
                         }
                     }
-                    Param::Crush => v.crush_level = val.clamp(0.0, 1.0),
+                    Param::Crush => {
+                        let lvl = val.clamp(0.0, 1.0);
+                        v.crush_level = lvl;
+                        v.crush_steps = if lvl > 0.0 {
+                            let bits = 16.0 - 13.0 * lvl;
+                            2.0f32.powf((bits - 1.0).max(1.0))
+                        } else {
+                            1.0
+                        };
+                    }
                     Param::Chorus => {
                         if v.chorus <= 0.0 && val > 0.0 {
                             v.chorus_buf.iter_mut().for_each(|s| *s = 0.0);
@@ -1561,7 +1728,8 @@ impl Engine {
             .pending_ramps
             .try_lock()
             .ok()
-            .map(|mut g| std::mem::take(&mut *g));
+            .map(|mut g| std::mem::take(&mut *g))
+            .filter(|list| !list.is_empty());
         if let Some(list) = incoming {
             for r in list {
                 // Only overlapping ramps are superseded: a newer sweep wins,
@@ -1579,7 +1747,12 @@ impl Engine {
                 *g = self.ramps.clone();
             }
         }
-        self.ramps.retain(|r| r.end >= self.clock - 2.0);
+        if !self.ramps.is_empty() {
+            let cutoff = self.clock - 2.0;
+            if self.ramps.iter().any(|r| r.end < cutoff) {
+                self.ramps.retain(|r| r.end >= cutoff);
+            }
+        }
     }
 
     /// Track gain lives on the mix bus: either the patch's value or a live
@@ -1609,6 +1782,21 @@ impl Engine {
             self.trk_hi_r.resize(n, Onepole::default());
             self.trk_comp.resize(n, 1.0);
         }
+        // Arrangement membership only changes on bar lines; scanning the
+        // arrangement per track every 64 samples is pure overhead otherwise.
+        let bar = self.clock / 4.0;
+        let bar_i = bar.floor() as i64;
+        if self.arr_targets.len() != n {
+            self.arr_targets.resize(n, true);
+            self.arr_bar = -1;
+        }
+        if self.arr_bar != bar_i {
+            self.arr_bar = bar_i;
+            for i in 0..n {
+                let name = self.patch.tracks[i].name.as_str();
+                self.arr_targets[i] = self.patch.arranged(name, bar);
+            }
+        }
         for i in 0..n {
             let name = self.patch.tracks[i].name.as_str();
             let mut g = self.patch.tracks[i].params.gain;
@@ -1624,11 +1812,7 @@ impl Engine {
             self.track_duck[i] = self.patch.tracks[i].params.duck.clamp(0.0, 1.0);
 
             // Written arrangement: on or off, smoothed over ~40 ms.
-            let target = if self.patch.arranged(name, self.clock / 4.0) {
-                1.0
-            } else {
-                0.0
-            };
+            let target = if self.arr_targets[i] { 1.0 } else { 0.0 };
             self.arrange_gain[i] += (target - self.arrange_gain[i]) * 0.03;
             if self.arrange_gain[i] < 0.0005 && target == 0.0 {
                 self.arrange_gain[i] = 0.0;
@@ -1678,9 +1862,13 @@ impl Engine {
                 last_deg: old.map(|r| r.last_deg).unwrap_or(0),
                 last_hz: old.map(|r| r.last_hz).unwrap_or(0.0),
                 rr: old.map(|r| r.rr).unwrap_or(0),
+                cached_bar: -1,
+                sel: None,
+                cycle,
             });
         }
         self.track_rt = rt;
+        self.arr_bar = -1;
         let names: Vec<String> = patch.tracks.iter().map(|t| t.name.clone()).collect();
         let n = names.len().max(1);
         self.amp_acc = vec![0.0; n];
@@ -1715,6 +1903,12 @@ impl Engine {
         if let Ok(mut slot) = self.shared.patch.lock() {
             *slot = Some(patch.clone());
         }
+        let sr = self.sr;
+        self.eq_lo_k = 10f32.powf(patch.eq_low as f32 / 20.0) - 1.0;
+        self.eq_hi_k = 10f32.powf(patch.eq_high as f32 / 20.0) - 1.0;
+        self.comp_atk = (-1.0 / (sr * 0.008)).exp();
+        self.comp_rel = (-1.0 / (sr * 0.15)).exp();
+        self.lim_rel = (-1.0 / (sr * 0.06)).exp();
         self.patch = patch;
         self.shared.swaps.fetch_add(1, Ordering::Relaxed);
         self.publish_meta();
@@ -1781,6 +1975,7 @@ impl Engine {
         for v in &mut self.voices {
             v.active = false;
         }
+        self.active_voices.clear();
     }
 }
 

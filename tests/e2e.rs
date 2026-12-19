@@ -608,3 +608,16 @@ fn wav_stats_helper_matches_a_render() {
     assert!(stats.peak > 0.05 && stats.peak <= 1.0);
     assert!(meters.bar() > 0.0);
 }
+
+
+#[test]
+fn shader_suggest_endpoint_returns_ideas_offline() {
+    let (server, _) = start_server_tagged("suggest", 18300);
+    let (code, res) = raw_request(server.port, "POST", "/shader/suggest", "{}").unwrap();
+    assert_eq!(code, 200);
+    assert!(res.contains("\"ok\":true"), "{res}");
+    assert!(res.contains("\"suggestions\""), "{res}");
+    assert!(res.contains("\"kind\":\"stage\""), "{res}");
+    assert!(res.contains("\"kind\":\"shader\""), "{res}");
+    assert!(res.contains("composer"), "{res}");
+}

@@ -88,6 +88,15 @@
   #sb-prompt,#sb-code{width:100%;background:rgba(255,255,255,.04);border:1px solid var(--line);
     border-radius:8px;color:#fff;font:500 12px/1.5 ui-monospace,SFMono-Regular,monospace;padding:9px 10px;outline:none}
   #sb-code{min-height:150px;white-space:pre;overflow:auto}
+  .sug-list{display:flex;flex-direction:column;gap:6px}
+  .sug-card{border:1px solid var(--line);border-radius:9px;padding:8px 10px;
+    background:rgba(255,255,255,.03);display:flex;flex-direction:column;gap:4px}
+  .sug-title{font:600 12px/1.25 inherit;color:#fff}
+  .sug-why{font-size:11px;line-height:1.35;color:var(--dim)}
+  .sug-body{margin:0;white-space:pre-wrap;font:11px/1.45 ui-monospace,SFMono-Regular,monospace;
+    color:#d8d4ee;background:rgba(0,0,0,.25);padding:5px 7px;border-radius:6px}
+  .snippet-row{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+  .snippet-row .lbl{font:600 9.5px/1 inherit;letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
   #ref{position:fixed;top:14px;right:14px;bottom:14px;width:min(400px,calc(100vw - 600px));z-index:9;
     display:flex;flex-direction:column;border-radius:12px;border:1px solid rgba(125,249,255,.22);
     background:rgba(6,7,16,.86);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
@@ -238,6 +247,7 @@
     <button class="primary" id="btn-run">RUN ⌘↵</button>
     <button id="btn-auto" title="let the agent direct the set">AGENT</button>
     <button id="btn-shader" title="have the agent write a shader for you">SHADER</button>
+    <button id="btn-ideas" title="AI visual director: what to add next to look good">IDEAS</button>
     <button id="btn-ref" title="the Pulse reference (F1)">REF</button>
     <button id="btn-learn" title="guided lessons">LEARN</button>
     <button id="btn-cue" title="apply this code on the next bar line">CUE</button>
@@ -284,7 +294,7 @@
       <span class="grow"></span>
       <button id="sb-close" class="mini">✕</button>
     </div>
-    <p class="hint">Describe it. It gets the kick and the bass as uniforms, so it reacts to the music by construction.</p>
+    <p class="hint">Describe it. It gets the kick and the bass as uniforms, so it reacts to the music by construction. Helpers like <code>kick()</code>, <code>band(x)</code>, <code>ringPulse()</code>, <code>gridLines()</code>, <code>sdCircle()</code>, <code>fillShape()</code>, <code>glowFalloff()</code>, <code>warpFbm()</code>, <code>rot2()</code> and <code>foldAngle()</code> are already defined — no boilerplate.</p>
     <textarea id="sb-prompt" rows="2" spellcheck="false" placeholder="rings that pulse with the kick, cold blue"></textarea>
     <div class="chips" id="sb-examples">
       <button class="chip">rings that pulse with the kick</button>
@@ -296,9 +306,34 @@
       <button id="sb-write" class="primary">WRITE IT</button>
       <button id="sb-use">USE IN THIS PATCH</button>
       <button id="sb-save">SAVE EDITS</button>
+      <button id="sb-suggest" title="AI visual director: what to add next">SUGGEST</button>
     </div>
     <div id="sb-status" class="hint"></div>
+    <div class="row"><span class="hint grow" id="sb-suggest-origin"></span></div>
+    <div id="sb-suggestions" class="sug-list"></div>
+    <div class="snippet-row">
+      <span class="lbl">insert</span>
+      <div class="chips" id="sb-snippets">
+        <button class="chip" data-code="float rings = ringPulse(length(p), 7.0 + u_size * 6.0, 3.0);">ringPulse</button>
+        <button class="chip" data-code="float spec = band(clamp(p.x * 0.5 + 0.5, 0.0, 0.999));">band</button>
+        <button class="chip" data-code="float glow = glowFalloff(sdCircle(p, 0.25), 6.0);">SDF glow</button>
+        <button class="chip" data-code="float n = warpFbm(p * 2.0, t, 1.0);">warp noise</button>
+        <button class="chip" data-code="vec2 q = foldAngle(p, 6.0);">kaleido</button>
+        <button class="chip" data-code="float lines = gridLines(p, 8.0, 0.06);">grid</button>
+        <button class="chip" data-code="float pulse = hitLevel() * 0.6 + crowdLevel() * 0.4;">hit + crowd</button>
+      </div>
+    </div>
     <textarea id="sb-code" rows="9" spellcheck="false" placeholder="the shader lands here; you can edit it"></textarea>
+    <details>
+      <summary>helper library</summary>
+      <pre id="sb-help">audio: kick() bass() hat() snare() master() hitLevel() crowdLevel()
+       band(x) wave(x) history(x,y)
+space: rot2(p,a) toPolar(p) fromPolar(r,a) foldAngle(p,n) mirrorX(p)
+fields: ringPulse(r,freq,speed) gridLines(p,scale,width) pulse(hz) warpFbm(p,t,amount)
+shapes: sdCircle(p,r) sdBox(p,b) sdSegment(p,a,b) fillShape(d,soft) stroke(d,width)
+glow: glowFalloff(d,k)    look: hash(p) vnoise(p) fbm(p) pal(hue) TAU
+compose in layers: field + shape + glow. Keep it under 30 lines.</pre>
+    </details>
   </div>
 </div>
 
@@ -401,6 +436,60 @@ float history(float x, float y){
   float px = (floor(clamp(x, 0.0, 0.999) * 32.0) + 0.5) / 32.0;
   float py = (floor(clamp(y, 0.0, 0.999) * 63.0) + 1.5) / 64.0;
   return texture2D(u_audio, vec2(px, py)).r;
+}
+
+// Reusable abstractions for hand-written / built-in shaders. Kept in sync
+// with shaderbot::LIBRARY (checked by a Rust test).
+const float TAU = 6.28318530718;
+float kick(){ return u_a[0]; }
+float bass(){ return u_a[1]; }
+float hat(){ return u_a[2]; }
+float snare(){ return u_a[3]; }
+float master(){ return u_a[5]; }
+float hitLevel(){ return clamp(u_a[0] * 1.4 + u_a[1] * 0.9, 0.0, 1.0); }
+float crowdLevel(){ return u_crowd; }
+vec2 rot2(vec2 p, float a){
+  float c = cos(a), s = sin(a);
+  return mat2(c, -s, s, c) * p;
+}
+vec2 toPolar(vec2 p){ return vec2(length(p), atan(p.y, p.x)); }
+vec2 fromPolar(float r, float a){ return r * vec2(cos(a), sin(a)); }
+vec2 foldAngle(vec2 p, float n){
+  float r = length(p);
+  float a = atan(p.y, p.x);
+  float w = TAU / max(n, 1.0);
+  a = abs(mod(a + w * 0.5, w) - w * 0.5);
+  return r * vec2(cos(a), sin(a));
+}
+vec2 mirrorX(vec2 p){ return vec2(abs(p.x), p.y); }
+float pulse(float hz){ return 0.5 + 0.5 * sin(u_time * hz * TAU); }
+float ringPulse(float r, float freq, float speed){
+  float w = sin(r * freq - u_time * speed);
+  return pow(0.5 + 0.5 * w, 2.5);
+}
+float gridLines(vec2 p, float scale, float width){
+  vec2 f = abs(fract(p * scale + 0.5) - 0.5);
+  return smoothstep(width, 0.0, min(f.x, f.y));
+}
+float sdCircle(vec2 p, float r){ return length(p) - r; }
+float sdBox(vec2 p, vec2 b){
+  vec2 d = abs(p) - b;
+  return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+}
+float sdSegment(vec2 p, vec2 a, vec2 b){
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+float fillShape(float d, float soft){ return smoothstep(soft, 0.0, d); }
+float stroke(float d, float width){ return smoothstep(width, 0.0, abs(d)); }
+float glowFalloff(float d, float k){
+  float x = max(d, 0.0) * k;
+  return 1.0 / (1.0 + x * x);
+}
+float warpFbm(vec2 p, float t, float amount){
+  vec2 q = p + amount * vec2(fbm(p + vec2(t * 0.17, 0.0)), fbm(p + vec2(4.1, 1.7) - vec2(0.0, t * 0.13)));
+  return fbm(q);
 }
 
 void main(){
@@ -1709,17 +1798,124 @@ function setSb(text, kind){
   el.className = "hint" + (kind === "ok" ? " ok" : kind === "err" ? " err" : "");
 }
 
-async function openShaderbot(){
+async function openShaderbot(autoSuggest){
   $("#shaderbot").hidden = false;
+  $("#sb-suggestions").innerHTML = "";
+  $("#sb-suggest-origin").textContent = "";
   const r = await fetch("/api/shader").then(x => x.json()).catch(() => null);
   if (r){
     $("#sb-code").value = r.source || "";
     setSb(r.source ? `current: ${r.origin || "saved"}` : "nothing written yet — describe something", "");
   }
   setTimeout(() => $("#sb-prompt").focus(), 80);
+  if (autoSuggest) suggestLook();
 }
 
 function closeShaderbot(){ $("#shaderbot").hidden = true; }
+
+async function suggestLook(){
+  const host = $("#sb-suggestions");
+  host.innerHTML = "";
+  $("#sb-suggest-origin").textContent = "reading the stage…";
+  setSb("asking the visual director…", "");
+  try {
+    const r = await postJSON("/shader/suggest", {});
+    if (!r || !r.ok){
+      $("#sb-suggest-origin").textContent = "";
+      return setSb((r && r.error) || "no suggestions came back", "err");
+    }
+    renderSuggestions(r);
+    $("#sb-suggest-origin").textContent = "ideas from " + (r.origin || "director");
+    setSb(`${(r.suggestions || []).length} ideas — apply a stage tweak or write a shader`, "ok");
+  } catch (e){
+    $("#sb-suggest-origin").textContent = "";
+    setSb(String(e.message || e), "err");
+  }
+}
+
+function renderSuggestions(r){
+  const host = $("#sb-suggestions");
+  host.innerHTML = "";
+  (r.suggestions || []).forEach((sug) => {
+    const card = document.createElement("div");
+    card.className = "sug-card";
+    const title = document.createElement("div");
+    title.className = "sug-title";
+    title.textContent = sug.title || "visual idea";
+    const why = document.createElement("div");
+    why.className = "sug-why";
+    why.textContent = sug.why || "";
+    const body = document.createElement("pre");
+    body.className = "sug-body";
+    body.textContent = sug.kind === "stage" ? (sug.patch || "") : (sug.prompt || "");
+    const btn = document.createElement("button");
+    btn.className = "mini";
+    btn.style.alignSelf = "flex-start";
+    btn.textContent = sug.kind === "stage" ? "APPLY TO STAGE" : "WRITE THIS SHADER";
+    btn.onclick = () => {
+      if (sug.kind === "stage") applyStageSuggestion(sug);
+      else tryShaderSuggestion(sug);
+    };
+    card.append(title, why, body, btn);
+    host.appendChild(card);
+  });
+}
+
+// Applies `key value` lines to the stage block (or creates one), then RUNs.
+function applyStageLines(lines){
+  const clean = lines.map(l => l.trim()).filter(Boolean);
+  if (!clean.length) return false;
+  let src = code.value;
+  const m = /^\s*stage\s*\{/m.exec(src);
+  if (!m){
+    code.value = src.replace(/\s*$/, "\n\nstage {\n" + clean.map(l => "  " + l).join("\n") + "\n}\n");
+  } else {
+    const brace = m.index + m[0].indexOf("{");
+    let depth = 0, end = brace;
+    for (let j = brace; j < src.length; j++){
+      const ch = src[j];
+      if (ch === "{") depth++;
+      else if (ch === "}"){ depth--; if (depth === 0){ end = j; break; } }
+    }
+    const innerStart = brace + 1, innerEnd = end;
+    let inner = src.slice(innerStart, innerEnd);
+    clean.forEach(line => {
+      const key = line.split(/\s+/)[0];
+      const re = new RegExp("^([ \\t]*)" + key + "\\s+.*$", "m");
+      if (re.test(inner)) inner = inner.replace(re, (mm, ind) => ind + line);
+      else inner = inner.replace(/\s*$/, "\n  " + line + "\n");
+    });
+    code.value = src.slice(0, innerStart) + inner + src.slice(innerEnd);
+  }
+  code.dispatchEvent(new Event("input"));
+  run().catch(() => {});
+  return true;
+}
+
+function applyStageSuggestion(sug){
+  if (!applyStageLines(String(sug.patch || "").split("\n"))) return;
+  closeShaderbot();
+  toast("stage updated · " + (sug.title || "idea applied"));
+}
+
+function tryShaderSuggestion(sug){
+  const prompt = sug.prompt || sug.title || "";
+  if (!prompt) return;
+  $("#sb-prompt").value = prompt;
+  writeShader();
+}
+
+function insertSbSnippet(text){
+  const el = $("#sb-code");
+  const v = el.value;
+  const pos = typeof el.selectionStart === "number" ? el.selectionStart : v.length;
+  const prefix = v.slice(0, pos);
+  const sep = prefix && !prefix.endsWith("\n") ? "\n" : "";
+  el.value = prefix + sep + text + "\n" + v.slice(pos);
+  const at = prefix.length + sep.length + text.length + 1;
+  el.focus();
+  el.setSelectionRange(at, at);
+}
 
 async function writeShader(){
   const prompt = $("#sb-prompt").value.trim();
@@ -1761,11 +1957,18 @@ function useCustomShader(){
   closeShaderbot();
 }
 
-$("#btn-shader").onclick = openShaderbot;
+$("#btn-shader").onclick = () => openShaderbot(false);
+$("#btn-ideas").onclick = () => openShaderbot(true);
 $("#sb-close").onclick = closeShaderbot;
 $("#sb-write").onclick = writeShader;
 $("#sb-save").onclick = saveShaderEdits;
 $("#sb-use").onclick = useCustomShader;
+$("#sb-suggest").onclick = suggestLook;
+$("#sb-snippets").addEventListener("click", (e) => {
+  const b = e.target.closest(".chip");
+  if (!b) return;
+  insertSbSnippet(b.dataset.code || b.textContent);
+});
 $("#sb-examples").addEventListener("click", (e) => {
   const b = e.target.closest(".chip");
   if (!b) return;

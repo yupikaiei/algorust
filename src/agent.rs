@@ -1254,6 +1254,9 @@ VISUALS
     zoom <- 1 + kick.hit * 0.6
     bloom <- 0.5 + crowd * 0.4
   }
+  custom shaders: write `vec2 shade(vec2 p, float t)`; helpers kick() bass()
+  hitLevel() band(x) wave(x) ringPulse() gridLines() sdCircle() sdBox()
+  fillShape() stroke() glowFalloff() warpFbm() rot2() foldAngle() are defined.
 
 LIVE SIGNALS (only after `<-`): track.amp, track.hit, time, bar, beat, bpm.
 Math: + - * / %, sin() cos() tanh() abs() floor() fract() min() max() pow() nz()

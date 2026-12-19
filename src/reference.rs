@@ -115,7 +115,7 @@ pub const SECTIONS: &[RefSection] = &[
     },
     RefSection {
         title: "Visuals",
-        blurb: "A shader and its uniforms; `<-` makes a uniform a signal. The renderer is a WebGL2 (WebGL1 fallback) pipeline with FBO bloom, feedback trails, chromatic aberration, scanlines, glitch, layers and GPGPU particles.",
+        blurb: "A shader and its uniforms; `<-` makes a uniform a signal. The renderer is a WebGL2 (WebGL1 fallback) pipeline with FBO bloom, feedback trails, chromatic aberration, scanlines, glitch, layers and GPGPU particles. Custom shaders get kick(), bass(), hitLevel(), band(), ringPulse(), gridLines(), sdCircle(), fillShape(), glowFalloff(), warpFbm() and more; IDEAS suggests stage tweaks or shader prompts.",
         rows: &[
             r("stage", "the block", "stage {\n  shader tunnel\n  palette ember\n  flash <- kick.hit * 0.6\n}"),
             r(

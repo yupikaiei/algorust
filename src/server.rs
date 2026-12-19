@@ -144,6 +144,10 @@ fn handle(mut stream: TcpStream, shared: Arc<Shared>) -> R<()> {
             }));
             send_json(&mut stream, 200, &o)?;
         }
+        ("POST", "/shader/suggest") => {
+            let res = shader_suggest(&shared);
+            send_json(&mut stream, 200, &res)?;
+        }
         ("POST", "/shader/report") => {
             let err = json::parse(&body)
                 .ok()
@@ -687,6 +691,54 @@ fn save_settings(shared: &Shared, body: &str) -> Json {
     o.set("ok", Json::Bool(true));
     o.set("settings", s.public_json());
     o
+}
+
+/// `POST /shader/suggest` — the visual director: stage lines to apply and/or a
+/// fresh custom-shader brief, from the model when configured or the offline
+/// heuristic otherwise.
+fn shader_suggest(shared: &Shared) -> Json {
+    let stage = shared
+        .patch
+        .lock()
+        .ok()
+        .and_then(|p| p.as_ref().map(|p| p.stage.clone()))
+        .unwrap_or_default();
+    let body = shared
+        .custom_shader
+        .lock()
+        .map(|c| c.body.clone())
+        .unwrap_or_default();
+    let settings = snapshot_settings(shared);
+    let (ideas, origin) = crate::shaderbot::suggestions(&stage, &body, &settings);
+    let arr = ideas
+        .iter()
+        .map(|s| {
+            Json::Obj(vec![
+                ("title".into(), Json::Str(s.title.clone())),
+                ("why".into(), Json::Str(s.why.clone())),
+                ("kind".into(), Json::Str(s.kind.clone())),
+                ("patch".into(), Json::Str(s.patch.clone())),
+                ("prompt".into(), Json::Str(s.prompt.clone())),
+                (
+                    "action".into(),
+                    Json::Str(
+                        if s.kind == "stage" {
+                            "apply"
+                        } else {
+                            "prompt"
+                        }
+                        .into(),
+                    ),
+                ),
+            ])
+        })
+        .collect();
+    push_log(shared, format!("visual · {} ideas ({origin})", ideas.len()));
+    Json::Obj(vec![
+        ("ok".into(), Json::Bool(true)),
+        ("origin".into(), Json::Str(origin)),
+        ("suggestions".into(), Json::Arr(arr)),
+    ])
 }
 
 fn errors_json(errs: &[crate::lexer::Error]) -> Json {

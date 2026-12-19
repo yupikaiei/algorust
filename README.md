@@ -376,11 +376,36 @@ It does not write a whole shader. It writes one function:
 vec2 shade(vec2 p, float t)   // x = luminance, y = colour offset
 ```
 
-…and the server wraps it in the fixed prologue (uniforms, `hash`, `vnoise`, `fbm`, `pal`, plus `band(x)`, `wave(x)`, `history(x,y)` from the audio texture and `u_mouse`/`u_crowd`) and epilogue (palette, saturation, flash, vignette, grain). That is what makes the feature safe and useful at once: the palette and look controls keep working, a bad draft cannot take the renderer down, and every generated shader is reactive by construction because the audio arrives as `u_a[0]` (kick), `u_a[1]` (bass) and `u_a[5]` (master), and the live spectrum is available through the helper functions. The same shader can also be layered over a built-in base with `overlay 0.3`.
+…and the server wraps it in the fixed prologue (uniforms, `hash`, `vnoise`, `fbm`, `pal`, plus `band(x)`, `wave(x)`, `history(x,y)` from the audio texture and `u_mouse`/`u_crowd`), the shared **helper library**, and the epilogue (palette, saturation, flash, vignette, grain). That is what makes the feature safe and useful at once: the palette and look controls keep working, a bad draft cannot take the renderer down, and every generated shader is reactive by construction because the audio arrives as `u_a[0]` (kick), `u_a[1]` (bass) and `u_a[5]` (master), and the live spectrum is available through the helper functions. The same shader can also be layered over a built-in base with `overlay 0.3`.
+
+### Shader helper library
+
+Writing a shader is shorter because the boilerplate is already defined for both custom/agent shaders and the built-in modes:
+
+```
+audio     kick() bass() hat() snare() master() hitLevel() crowdLevel()
+          band(x)  wave(x)  history(x, y)
+space     rot2(p,a)  toPolar(p)  fromPolar(r,a)  foldAngle(p,n)  mirrorX(p)
+fields    ringPulse(r,freq,speed)  gridLines(p,scale,width)  pulse(hz)  warpFbm(p,t,amount)
+shapes    sdCircle(p,r)  sdBox(p,b)  sdSegment(p,a,b)
+          fillShape(d,soft)  stroke(d,width)  glowFalloff(d,k)
+look      hash(p)  vnoise(p)  fbm(p)  pal(hue)  TAU
+```
+
+Compose in layers: a field (`ringPulse` / `warpFbm` / `gridLines`), a shape (`sdCircle` / `fillShape` / `stroke`) and a glow (`glowFalloff`). The SHADER panel also has one-click snippet chips (insert a ring field, spectrum sample, SDF glow, warp noise, kaleidoscope, grid, hit+crowd pulse) and a collapsible helper reference. A test keeps the editor copy and `shaderbot::LIBRARY` in sync.
+
+### Visual director: ideas for what to add next
+
+Press **IDEAS** (or **SUGGEST** inside the SHADER panel). `POST /shader/suggest` sends the current stage (shader, palette, layer, post-FX values) and saved custom shader to the configured model, asks for 3–4 concrete next looks as JSON, validates the stage lines against the allowed stage keys, and returns:
+
+- `kind: "stage"` cards with lines like `bloom 0.9` or `layer voronoi\nlayer_mix 0.2` — **APPLY TO STAGE** edits the stage block (replacing matching keys or appending) and RUNs the patch.
+- `kind: "shader"` cards with a prompt — **WRITE THIS SHADER** fills the prompt and asks the shader agent; then USE IN THIS PATCH layers it over the built-in base.
+
+With no key (or a broken reply) a deterministic visual director looks at the current values and suggests the highest-impact missing things (additive layer, bloom, trails, particles, aberration, glitch, overlay, or a new helper-based shader prompt). The status/origin line always says whether the model or the offline director answered.
 
 The loop is closed:
 
-1. The model's reply is extracted from whatever prose or fences it came in, then **validated** — it must define `vec2 shade`, must not contain `void main`, `gl_FragColor`, `#version`, `uniform`, `texture2D` or `discard`, its braces must balance, and it must read `u_a` (a shader that ignores the music has failed the brief).
+1. The model's reply is extracted from whatever prose or fences it came in, then **validated** — it must define `vec2 shade`, must not contain `void main`, `gl_FragColor`, `#version`, `uniform`, `texture2D` or `discard`, its braces must balance, and it must read the audio (`u_a[...]`, `kick()`, `bass()`, `hitLevel()`, `band(...)` and friends; a shader that ignores the music has failed the brief).
 2. The browser compiles it. If the driver says no, the error goes back to the server and the **next** request includes it as "your previous attempt failed: …", so the agent fixes rather than re-guesses.
 3. **USE IN THIS PATCH** writes `shader custom` into your `stage` block and runs it. **SAVE EDITS** takes your hand-written changes to the same function.
 

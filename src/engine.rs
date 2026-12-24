@@ -928,6 +928,7 @@ pub struct Engine {
     eq_hi_r: Onepole,
     comp_gain: f32,
     lim_gain: f32,
+    lim_hold: usize,
     look_l: Vec<f32>,
     look_r: Vec<f32>,
     look_pos: usize,
@@ -1018,6 +1019,7 @@ impl Engine {
             eq_hi_r: Onepole::default(),
             comp_gain: 1.0,
             lim_gain: 1.0,
+            lim_hold: 0,
             look_l: vec![0.0; (sr as usize / 200).max(8)],
             look_r: vec![0.0; (sr as usize / 200).max(8)],
             look_pos: 0,
@@ -1317,14 +1319,29 @@ impl Engine {
         }
 
         let ceil = self.patch.ceiling.clamp(0.5, 1.0);
-        let peak = l.abs().max(r.abs());
-        if peak > ceil {
-            self.lim_gain = self.lim_gain.min(ceil / peak);
-        } else {
-            self.lim_gain += (1.0 - self.lim_gain) * self.lim_rel;
-        }
         let n = self.look_l.len();
         if n > 0 {
+            // Look-ahead peak limiter: decide the gain from the loudest sample
+            // in the whole look-ahead window (including this one), then apply it
+            // to the sample leaving the window. Scanning a few milliseconds of
+            // peaks here is cheap and means the gain is already down before the
+            // transient arrives, instead of clamping the transient after the fact.
+            let mut peak = l.abs().max(r.abs());
+            for i in 0..n {
+                peak = peak.max(self.look_l[i].abs()).max(self.look_r[i].abs());
+            }
+            let want = if peak > ceil { ceil / peak } else { 1.0 };
+            if want < self.lim_gain {
+                self.lim_gain = want;
+                // Hold this gain for a whole look-ahead window so the shape of
+                // the transient passes through untouched instead of every
+                // sample in the peak being pushed up to the ceiling.
+                self.lim_hold = n;
+            } else if self.lim_hold > 0 {
+                self.lim_hold -= 1;
+            } else if want > self.lim_gain {
+                self.lim_gain += (want - self.lim_gain) * (1.0 - self.lim_rel);
+            }
             let dl = self.look_l[self.look_pos];
             let dr = self.look_r[self.look_pos];
             self.look_l[self.look_pos] = l;

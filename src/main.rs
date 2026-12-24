@@ -23,6 +23,7 @@ const HYPNO: &str = include_str!("../examples/hypnotic.pls");
 const RAVE: &str = include_str!("../examples/rave.pls");
 const IRON_PENDULUM: &str = include_str!("../examples/iron_pendulum.pls");
 const SYNTHETIC_HELL: &str = include_str!("../examples/synthetic_hell.pls");
+const METAL_PENDULUM: &str = include_str!("../examples/metal_pendulum.pls");
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -1085,10 +1086,11 @@ fn cmd_demo(ctx: &Ctx) -> i32 {
         "firestarter" | "fire" => FIRESTARTER,
         "breathe" => BREATHE,
         "iron" | "iron_pendulum" | "pendulum" => IRON_PENDULUM,
-        "metal" | "synthetic_hell" | "synthetic" | "hell" => SYNTHETIC_HELL,
+        "metal" | "metal_pendulum" | "pendulum_metal" | "mix" => METAL_PENDULUM,
+        "synthetic_hell" | "synthetic" | "hell" => SYNTHETIC_HELL,
         "list" => {
             println!(
-                "demo patches:\n  acid         rolling 303 acid techno\n  breaks       chopped breakbeat\n  hypnotic     minimal, dubby, slow-burn\n  rave         hard 4/4 rave with supersaw stabs\n  firestarter  a full Prodigy-style song with a written arrangement\n  breathe      the slower, heavier one: sub-bass riff, filtered intro\n  iron         Prodigy x Pendulum: 174 bpm dnb, punk riff, hoover rave section\n  metal        Synthetic Hell: real recorded drums, guitar, bass and death-metal vocals (128 bpm, 96 bars)"
+                "demo patches:\n  acid         rolling 303 acid techno\n  breaks       chopped breakbeat\n  hypnotic     minimal, dubby, slow-burn\n  rave         hard 4/4 rave with supersaw stabs\n  firestarter  a full Prodigy-style song with a written arrangement\n  breathe      the slower, heavier one: sub-bass riff, filtered intro\n  iron         Prodigy x Pendulum: 174 bpm dnb, punk riff, hoover rave section\n  metal        Synthetic Hell — Pendulum Mix: metal x dubstep at 174 bpm, real guitars/bass/vocals over DnB, supersaw and wobble bass\n  synthetic_hell  the all-sample metal take at 128 bpm (real drums, guitar, bass, vocals)"
             );
             return 0;
         }

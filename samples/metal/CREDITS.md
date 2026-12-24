@@ -102,3 +102,17 @@ though CC0 does not require it.
   placed on the bar grid at 128 bpm.
 - Nothing in this folder is a synthesizer waveform; all pitched tracks read
   recorded samples and transpose them with the engine's sample pitch.
+
+## Use in `examples/metal_pendulum.pls` (174 bpm Pendulum-style mix)
+
+The same CC0 recordings are reused with two changes for the 174 bpm hybrid:
+
+- Guitar/bass samples are tuned to F# with the engine's `pitch 2` (E2 → F#2 and
+  E1 → F#1); the `chord pow` setting stacks the recorded guitar note into power
+  chords. The real guitar lead uses `gtr_lead_1..2` at F#4.
+- Vocal phrases are time-stretched from their native 128 bpm to the patch's
+  174 bpm by the engine's `tempo 128` WSOLA path (pitch preserved) so they land
+  on the bar grid; the `yell` and `growl` banks are used as one-shots.
+- The drum kit in this mix is the engine's hybrid electronic kit plus the
+  `samples/iron/amen_174.wav` break (from the project's CC0 Sample Pi set);
+  the real metal guitars, bass and vocals are the metal layer.

@@ -44,13 +44,15 @@ cargo build --release
 
 `play` and `serve` open your default output device at its native sample rate. `render` and `auto --out` are offline and deterministic.
 
-Bundled patches: `acid`, `breaks`, `hypnotic`, `rave`, `firestarter`, `breathe`, `iron` (`algorust demo <name>` prints them).
+Bundled patches: `acid`, `breaks`, `hypnotic`, `rave`, `firestarter`, `breathe`, `iron`, `metal` (`algorust demo <name>` prints them).
 
 `examples/firestarter.pls` is a full song, not a loop: 96 bars at 141 bpm with a written arrangement, a distorted 16th-note riff, a wah layer, a drone, sirens and a gated chorus snare — a study of the Prodigy production, with an original riff in the same key and rhythm family.
 
 `examples/breathe.pls` is the companion piece: 132 bpm, a half-time break, a sub-bass riff walking down the scale, a wah-filtered chord stab, and a filtered intro built from duplicate tracks with `cutoff` set on the drums.
 
 `examples/iron_pendulum.pls` is the crossover: **Prodigy x Pendulum** at 174 bpm, 104 bars over a 4-bar F#m - D - A - E progression: filtered intro → build → two-step drum & bass drop with a soaring supersaw lead hook → half-time Prodigy break with distorted riff, hoover stabs and siren → second drop → 4-on-the-floor rave bridge → breakdown with a 32nd snare roll → final drop → half-time coda → filtered outro. Every synthesized drum is layered with CC0 one-shots and round-robin banks from Sample Pi, an amen break runs under the drops, a 136.9 bpm source break is WSOLA-stretched to 174 and auto-sliced on its transients, and CC0 vocal shouts, tom fills, reverse-cymbal swells, bitcrushed arp, chorused pad, formant vocal chops, stereo convolution + algorithmic reverb, vinyl hiss, dark whoosh, sub boom and per-track EQ/compressor fill out the mix (see `samples/iron/CREDITS.md`).
+
+`examples/synthetic_hell.pls` — **Synthetic Hell** — is a metal song built from real recorded instruments and real death-metal vocals: 128 bpm, 96 bars (3:00), E minor, in an arrangement arc of intro → verse → pre-chorus → chorus → half-time breakdown → guitar solo → final chorus → outro. Nothing in it uses an oscillator. The drums are a real close-miked kit (Karoryfer Big Rusty Drums), the double-tracked rhythm guitars and lead are real distorted E2/E4 notes from FreePats Electric Guitar FSBS dist1 sequenced as power-chord chugs (`chord pow`), the bass is a real picked E1 note (FreePats Picked Electric Bass YR), the hook and growls are Karoryfer 272 Merry Orks (a real female death-metal vocalist, phrases recorded at 128 bpm), and the verse screams are HaelDB's four real male vocalists. Each vocal phrase sits on its bar line via a 96-step `step 1/1` pattern; the mix uses per-track presence EQ, compression, ducking, a convolution hall, section-level `master gain` automation and the lookahead limiter. Renders to −8.8 LUFS, peak −0.4 dBFS, 13.1 dB crest and a 7.3 dB section arc. All sources are CC0; paths, licences and processing are in `samples/metal/CREDITS.md`. It is a sample-built production, not a live studio take, and the "lyrics" are a collage of the recorded one-shot phrases.
 
 ---
 

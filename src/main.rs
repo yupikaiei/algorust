@@ -22,6 +22,7 @@ const BREAKS: &str = include_str!("../examples/breaks.pls");
 const HYPNO: &str = include_str!("../examples/hypnotic.pls");
 const RAVE: &str = include_str!("../examples/rave.pls");
 const IRON_PENDULUM: &str = include_str!("../examples/iron_pendulum.pls");
+const SYNTHETIC_HELL: &str = include_str!("../examples/synthetic_hell.pls");
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -140,7 +141,7 @@ fn usage() {
     println!("  algorust ask    \"<prompt>\" [options]    agent writes a patch from words");
     println!("  algorust set    <file.set> [options]    render a whole set, crossfaded");
     println!("  algorust tutorial [--lesson n]        ten guided lessons, checked as you go");
-    println!("  algorust demo   [acid|breaks|hypnotic|rave|firestarter|breathe|iron]");
+    println!("  algorust demo   [acid|breaks|hypnotic|rave|firestarter|breathe|iron|metal]");
     println!("  algorust help\n");
     println!("{b}OPTIONS{r}");
     println!("  --out, -o <path>     output WAV (render/ask)      [default algorust.wav]");
@@ -1084,15 +1085,16 @@ fn cmd_demo(ctx: &Ctx) -> i32 {
         "firestarter" | "fire" => FIRESTARTER,
         "breathe" => BREATHE,
         "iron" | "iron_pendulum" | "pendulum" => IRON_PENDULUM,
+        "metal" | "synthetic_hell" | "synthetic" | "hell" => SYNTHETIC_HELL,
         "list" => {
             println!(
-                "demo patches:\n  acid         rolling 303 acid techno\n  breaks       chopped breakbeat\n  hypnotic     minimal, dubby, slow-burn\n  rave         hard 4/4 rave with supersaw stabs\n  firestarter  a full Prodigy-style song with a written arrangement\n  breathe      the slower, heavier one: sub-bass riff, filtered intro\n  iron         Prodigy x Pendulum: 174 bpm dnb, punk riff, hoover rave section"
+                "demo patches:\n  acid         rolling 303 acid techno\n  breaks       chopped breakbeat\n  hypnotic     minimal, dubby, slow-burn\n  rave         hard 4/4 rave with supersaw stabs\n  firestarter  a full Prodigy-style song with a written arrangement\n  breathe      the slower, heavier one: sub-bass riff, filtered intro\n  iron         Prodigy x Pendulum: 174 bpm dnb, punk riff, hoover rave section\n  metal        Synthetic Hell: real recorded drums, guitar, bass and death-metal vocals (128 bpm, 96 bars)"
             );
             return 0;
         }
         other => {
             eprintln!(
-                "unknown demo `{other}` — try acid, breaks, hypnotic, rave, firestarter, breathe, iron"
+                "unknown demo `{other}` — try acid, breaks, hypnotic, rave, firestarter, breathe, iron, metal"
             );
             return 2;
         }

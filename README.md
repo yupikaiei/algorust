@@ -413,6 +413,20 @@ With no API key, or when the model keeps breaking the contract, a deterministic 
 
 The shader lives in `~/.config/algorust/shader-custom.glsl`.
 
+## Simple mode: a ComfyUI-style node board
+
+Press **SIMPLE** in the toolbar for a low-code, drag & drop editor over the live visuals. The board is a node graph that compiles back into ordinary Pulse source — switch back with **CODE** to see exactly what it wrote.
+
+- **Nodes** — add Kick, Snare, Hat, Clap, Bass, Lead, Pad or Arp from the **+ node** strip. **Master** (bpm, master gain, scale, root, swing, glue) and **Visual stage** (shader, palette, bloom, trails, particles, layer, look/post) are always present and can be moved like any node.
+- **Cables** — drag from any port dot to another:
+  - track **audio out → master mix** makes the track play; unplug it to silence the track without deleting it.
+  - track **level (amp)** or **hit → stage flash / zoom / hue / glow / warp / bloom** creates the matching `<-` visual route; each connected row gets an amount slider, and the route is only emitted while that track still feeds the mixer (a disconnected source shows `(off)`).
+  - click a cable to remove it. Dragging from an input to an output works too.
+- **Editing** — drag a header to move a node; drag empty space to pan; wheel to zoom; the view fits on open and on template load. Each track has a 16-step pattern grid (click cells), gain/pan and expandable shape + FX controls; synths add osc, notes, length, chord, cutoff/res/fenv and ADSR; rename in the header (sanitised and kept unique).
+- **Applying** — **RUN** compiles and applies immediately; with **auto** checked, edits debounce for ~420 ms and apply themselves. **CLEAR** removes all tracks (Master and Stage stay). The graph is persisted in localStorage.
+- **Templates** — `starter`, `house`, `dnb`, `ambient` load complete track + stage + cable graphs.
+- Simple mode is a separate sketch: RUN replaces the editor contents (the code tab shows the generated patch), and the file on disk is untouched until you save it.
+
 ## The strobe governor
 
 A patch cannot flash the room faster than three times a second. Whatever `flash` asks for, the value is measured over a one-second window and dimmed to `0.35` when the rate exceeds the limit, and the editor shows `strobe limit` when that happens. `--max-flash-hz n` changes the limit; `--epilepsy-ok` lifts it entirely. The tests cover both directions.

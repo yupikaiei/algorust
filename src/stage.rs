@@ -232,6 +232,27 @@ mod shader_names {
     }
 
     #[test]
+    fn the_editor_has_the_simple_node_board() {
+        let html = include_str!("../assets/index.html");
+        for needle in [
+            "id=\"nodeboard\"",
+            "id=\"btn-simple\"",
+            "id=\"graph-links\"",
+            "id=\"graph-nodes\"",
+            "const NB_TRACK_DEFS",
+            "function graphToSource()",
+            "function nbTemplate(",
+            "function nbFitView()",
+            "function nbLink(",
+            "function nbOnPointerDown(",
+            "function nbApply(",
+            "nbSetStatus",
+        ] {
+            assert!(html.contains(needle), "assets/index.html should contain {needle:?}");
+        }
+    }
+
+    #[test]
     fn the_editor_has_the_webgl_pipeline() {
         let html = include_str!("../assets/index.html");
         for needle in [

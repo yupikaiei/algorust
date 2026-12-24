@@ -184,6 +184,75 @@
   .sheet input:focus{border-color:rgba(125,249,255,.45);box-shadow:0 0 0 3px rgba(125,249,255,.08)}
   .sheet code{color:#b9b3d6}
   .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  /* simple mode: ComfyUI-style node board */
+  #nodeboard{position:fixed;inset:0;z-index:7;display:flex;flex-direction:column;
+    background:radial-gradient(circle at 30% 20%,rgba(125,249,255,.06),transparent 42%),rgba(5,4,12,.84);
+    backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px);font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink)}
+  #nodeboard[hidden]{display:none}
+  .nb-top{display:flex;align-items:center;gap:8px;padding:8px 12px;margin:10px 12px 0;z-index:5;flex-wrap:wrap}
+  .nb-top h1{font-size:12px}
+  .nb-palette{position:absolute;top:58px;left:12px;z-index:5;display:flex;gap:5px;align-items:center;
+    padding:6px 9px;border-radius:10px;flex-wrap:wrap;max-width:calc(100vw - 24px)}
+  .nb-palette .nb-lbl{font:600 9.5px/1 inherit;letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
+  .nb-palette button{padding:4px 8px;font-size:10.5px;border-radius:7px}
+  #graph-viewport{position:absolute;inset:0;overflow:hidden;touch-action:none;cursor:grab;
+    background-image:radial-gradient(rgba(160,150,255,.16) 1px,transparent 1px);background-size:24px 24px}
+  #graph-viewport.panning{cursor:grabbing}
+  #graph-world{position:absolute;left:0;top:0;width:4000px;height:3000px;transform-origin:0 0;will-change:transform}
+  #graph-links{position:absolute;left:0;top:0;width:4000px;height:3000px;overflow:visible;pointer-events:none;z-index:1}
+  #graph-links path.gwire{fill:none;stroke-width:2.2;pointer-events:stroke;cursor:pointer;stroke-linecap:round}
+  #graph-links path.gwire:hover{stroke-width:3.4;filter:drop-shadow(0 0 6px rgba(125,249,255,.7))}
+  #graph-links path.gwire-audio{stroke:#7df9ff}
+  #graph-links path.gwire-amp{stroke:#ff4fd8}
+  #graph-links path.gwire-hit{stroke:#c6ff3d}
+  #graph-links path.glink-tmp{fill:none;stroke:#fff;stroke-width:2;stroke-dasharray:6 5;opacity:.8;pointer-events:none}
+  #graph-nodes{position:absolute;left:0;top:0;width:100%;height:100%;z-index:2}
+  .gnode{position:absolute;width:272px;background:rgba(12,10,24,.95);border:1px solid rgba(160,150,255,.28);
+    border-radius:12px;box-shadow:0 16px 44px rgba(0,0,0,.55);user-select:none;touch-action:none}
+  .gnode.stage{width:300px}
+  .gnode.dragging{border-color:rgba(125,249,255,.75);box-shadow:0 22px 60px rgba(0,0,0,.75)}
+  .gnode-head{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px 0 10px;
+    border-radius:11px 11px 0 0;border-bottom:1px solid rgba(255,255,255,.08);
+    background:linear-gradient(180deg,rgba(255,255,255,.085),rgba(255,255,255,.015));cursor:grab}
+  .gnode.dragging .gnode-head{cursor:grabbing}
+  .gnode-head .gdot{width:8px;height:8px;border-radius:50%;flex:0 0 8px;box-shadow:0 0 8px currentColor}
+  .gnode-kind{font:600 9.5px/1 inherit;letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+  .gnode-name{background:transparent;border:0;color:#fff;font:600 11px/1 inherit;width:108px;outline:none;padding:2px 3px;border-radius:4px}
+  .gnode-name:focus{background:rgba(255,255,255,.08)}
+  .gnode-del{margin-left:auto;background:transparent;border:0;color:var(--dim);cursor:pointer;font-size:13px;padding:2px 4px;line-height:1}
+  .gnode-del:hover{color:#ff9ec4}
+  .gnode-body{padding:7px 10px 10px;display:flex;flex-direction:column;gap:5px}
+  .io-row{position:relative;display:flex;align-items:center;gap:6px;min-height:18px;color:var(--dim);font-size:10px}
+  .io-row.out{justify-content:flex-end;text-align:right}
+  .io-row .plabel{white-space:nowrap}
+  .io-row .groute{color:#cfc9e8;font-size:9.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:74px}
+  .io-row input[type=range]{width:66px;height:12px;accent-color:#ff4fd8}
+  .io-row .gv{width:28px;text-align:right;color:#cfc9e8;font-size:9.5px;font-variant-numeric:tabular-nums}
+  .gport{position:absolute;top:50%;transform:translateY(-50%);width:13px;height:13px;border-radius:50%;
+    background:#0b0a16;border:2px solid var(--hot);cursor:crosshair;z-index:4;box-sizing:border-box}
+  .gport:hover{box-shadow:0 0 9px var(--hot)}
+  .gport.in{left:-18px}
+  .gport.out{right:-18px}
+  .gport.amp{border-color:var(--pink)}
+  .gport.hit{border-color:var(--acid)}
+  .gport.target{border-color:#fff;box-shadow:0 0 12px #fff}
+  .gfield{display:flex;align-items:center;gap:6px}
+  .gfield label{width:48px;color:var(--dim);font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;flex:0 0 48px}
+  .gfield input[type=range]{flex:1;min-width:0;height:14px;accent-color:#7df9ff}
+  .gfield .gv{width:36px;text-align:right;color:#cfc9e8;font-size:10px;font-variant-numeric:tabular-nums}
+  .gfield select,.gfield input[type=text],.gfield input[type=number]{flex:1;min-width:0;padding:3px 5px;
+    border-radius:6px;border:1px solid var(--line);background:rgba(4,3,10,.75);color:var(--ink);font:inherit;font-size:10.5px;outline:none}
+  .ggrid{display:grid;grid-template-columns:repeat(16,1fr);gap:2px}
+  .gstep{height:14px;padding:0;border-radius:3px;border:1px solid rgba(255,255,255,.11);
+    background:rgba(255,255,255,.035);cursor:pointer}
+  .gstep.on{background:linear-gradient(180deg,var(--hot),var(--pink));border-color:transparent}
+  .gdetails{font-size:10px;color:var(--dim)}
+  .gdetails summary{cursor:pointer;font-size:9px;letter-spacing:.1em;text-transform:uppercase;padding:1px 0}
+  .gdetails[open] summary{margin-bottom:4px}
+  .gdetails .gfield label{width:44px;flex-basis:44px}
+  #graph-empty{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);color:var(--dim);
+    font-size:12px;pointer-events:none;opacity:.8}
+  .nb-foot{position:absolute;left:12px;bottom:10px;right:12px;z-index:5;padding:5px 9px;border-radius:9px;display:flex;gap:10px;flex-wrap:wrap}
   @media (max-width:560px){.two{grid-template-columns:1fr}}
   @media (max-width:720px){
     #panel{width:calc(100vw - 20px);left:10px;top:10px;padding:10px}
@@ -245,6 +314,7 @@
 
   <div class="row">
     <button class="primary" id="btn-run">RUN ⌘↵</button>
+    <button id="btn-simple" title="low-code drag & drop node editor">SIMPLE</button>
     <button id="btn-auto" title="let the agent direct the set">AGENT</button>
     <button id="btn-shader" title="have the agent write a shader for you">SHADER</button>
     <button id="btn-ideas" title="AI visual director: what to add next to look good">IDEAS</button>
@@ -286,6 +356,44 @@
 
 <div id="log" class="glass"></div>
 <div id="toast"></div>
+
+<div id="nodeboard" hidden>
+  <div class="nb-top glass">
+    <h1>algorust · simple</h1>
+    <span class="hint grow" id="nb-status">drag nodes · connect cables · RUN applies</span>
+    <select id="nb-template" title="load a starter graph" style="padding:5px 7px;border-radius:8px;border:1px solid var(--line);background:rgba(4,3,10,.72);color:var(--ink);font:inherit;font-size:11px">
+      <option value="starter">template: starter</option>
+      <option value="house">template: house</option>
+      <option value="dnb">template: dnb</option>
+      <option value="ambient">template: ambient</option>
+    </select>
+    <label class="hint" style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="nb-auto" checked> auto</label>
+    <button id="nb-run" class="primary">RUN ▶</button>
+    <button id="nb-clear" title="remove all tracks (keeps master + stage)">CLEAR</button>
+    <button id="nb-code" title="back to the code editor">CODE</button>
+  </div>
+  <div class="nb-palette glass">
+    <span class="nb-lbl">+ node</span>
+    <button data-add="kick">Kick</button>
+    <button data-add="snare">Snare</button>
+    <button data-add="hat">Hat</button>
+    <button data-add="clap">Clap</button>
+    <button data-add="bass">Bass</button>
+    <button data-add="lead">Lead</button>
+    <button data-add="pad">Pad</button>
+    <button data-add="arp">Arp</button>
+  </div>
+  <div id="graph-viewport">
+    <div id="graph-world">
+      <svg id="graph-links" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div id="graph-nodes"></div>
+      <div id="graph-empty">Drag a node from + node, or load a template above</div>
+    </div>
+  </div>
+  <div class="nb-foot glass">
+    <span class="hint">drag a node header to move · drag from a port dot to another dot to connect · click a cable to remove · wheel to zoom · drag empty space to pan</span>
+  </div>
+</div>
 
 <div id="shaderbot" hidden>
   <div class="sheet glass">
@@ -2552,6 +2660,914 @@ addEventListener("keydown", (e) => {
     closeSettings();
   }
 }, true);
+
+
+/* ------------------------------------------------------- simple mode (nodes)
+   A ComfyUI-style board: audio tracks are nodes, the mixer and the stage are
+   nodes, and cables either route audio to the mixer or route track level/hit
+   into stage visual uniforms. The graph is compiled to Pulse in graphToSource()
+   and applied through the same /eval endpoint as the code editor. */
+
+const NB_STORE = "algorust-simple-graph-v1";
+const NB_SCALES = ["major","minor","dorian","phrygian","lydian","mixolydian","penta","pentaminor"];
+const NB_CHORDS = ["", "maj", "min", "m7", "maj7", "sus2", "sus4", "pow", "oct"];
+const NB_OSCS = ["saw", "square", "sine", "tri", "supersaw", "vox"];
+const NB_LENS = ["1/16", "1/8", "1/4", "1/2", "1/1"];
+const NB_FIELDS = {
+  gain: { label: "gain", min: 0, max: 1.5, step: 0.01 },
+  pan: { label: "pan", min: -1, max: 1, step: 0.01 },
+  drive: { label: "drive", min: 0, max: 4, step: 0.02 },
+  reverb: { label: "reverb", min: 0, max: 1, step: 0.01 },
+  delay: { label: "delay", min: 0, max: 1, step: 0.01 },
+  duck: { label: "duck", min: 0, max: 1, step: 0.01 },
+  comp: { label: "comp", min: 0, max: 1, step: 0.01 },
+  cutoff: { label: "cutoff", min: 80, max: 8000, step: 10 },
+  res: { label: "res", min: 0, max: 1, step: 0.01 },
+  fenv: { label: "fenv", min: 0, max: 4, step: 0.05 },
+  attack: { label: "attack", min: 0.001, max: 1, step: 0.005 },
+  decay: { label: "decay", min: 0.01, max: 1, step: 0.01 },
+  sustain: { label: "sustain", min: 0, max: 1, step: 0.01 },
+  release: { label: "release", min: 0.01, max: 2, step: 0.01 },
+  lfo: { label: "lfo Hz", min: 0, max: 12, step: 0.1 },
+  lfo_cut: { label: "lfo cut", min: 0, max: 3, step: 0.05 },
+  swing: { label: "swing", min: 0.5, max: 0.72, step: 0.01 },
+  glue: { label: "glue", min: 0, max: 1, step: 0.01 },
+  sat: { label: "sat", min: 0, max: 1, step: 0.01 },
+  bright: { label: "bright", min: 0, max: 2, step: 0.01 },
+  speed: { label: "speed", min: 0, max: 8, step: 0.05 },
+  zoom: { label: "zoom", min: 0.05, max: 4, step: 0.01 },
+  warp: { label: "warp", min: 0, max: 4, step: 0.05 },
+  glow: { label: "glow", min: 0, max: 2, step: 0.01 },
+  grain: { label: "grain", min: 0, max: 1, step: 0.01 },
+  flash: { label: "flash", min: 0, max: 1, step: 0.01 },
+  spin: { label: "spin", min: -8, max: 8, step: 0.1 },
+  size: { label: "size", min: 0.1, max: 6, step: 0.05 },
+  bloom: { label: "bloom", min: 0, max: 3, step: 0.05 },
+  trails: { label: "trails", min: 0, max: 0.97, step: 0.01 },
+  glitch: { label: "glitch", min: 0, max: 1, step: 0.01 },
+  aberration: { label: "aberr", min: 0, max: 2, step: 0.05 },
+  scan: { label: "scan", min: 0, max: 1, step: 0.01 },
+  particles: { label: "particles", min: 0, max: 1.5, step: 0.05 },
+  hue: { label: "hue", min: 0, max: 1, step: 0.01 },
+  layer_mix: { label: "layer mix", min: 0, max: 1, step: 0.01 },
+  overlay: { label: "overlay", min: 0, max: 1, step: 0.01 }
+};
+const NB_MASTER_DEFAULTS = { bpm: 128, master: 0.8, swing: 0.52, scale: "minor", root: 55, glue: 0.35 };
+const NB_STAGE_DEFAULTS = {
+  shader: "tunnel", palette: "ultraviolet", hue: 0.55, sat: 0.9, bright: 0.65, speed: 1,
+  zoom: 1, warp: 0.45, glow: 0.45, grain: 0.15, flash: 0, spin: 0, size: 1,
+  bloom: 0.65, trails: 0.4, glitch: 0.12, aberration: 0.3, scan: 0.12, particles: 0.45,
+  layer: "rings", layer_mix: 0.16, overlay: 0
+};
+const NB_STAGE_PORTS = [
+  { key: "flash", label: "flash", base: 0, amt: 0.5 },
+  { key: "zoom", label: "zoom", base: 1, amt: 0.4 },
+  { key: "hue", label: "hue", base: 0.55, amt: 0.35 },
+  { key: "glow", label: "glow", base: 0.45, amt: 0.45 },
+  { key: "warp", label: "warp", base: 0.45, amt: 0.5 },
+  { key: "bloom", label: "bloom", base: 0.65, amt: 0.4 }
+];
+const NB_TRACK_DEFS = {
+  kick: { label: "Kick", dot: "#ff7a59", kind: "drum", defaults: {
+    name: "kick", sound: "kick", pattern: "x...x...x...x...", gain: 0.9, pan: 0, drive: 0.1, reverb: 0.06, delay: 0, duck: 0, comp: 0.25 } },
+  snare: { label: "Snare", dot: "#ffb86b", kind: "drum", defaults: {
+    name: "snare", sound: "snare", pattern: "....x.......x...", gain: 0.55, pan: 0, drive: 0.05, reverb: 0.2, delay: 0, duck: 0, comp: 0.25 } },
+  hat: { label: "Hat", dot: "#c6ff3d", kind: "drum", defaults: {
+    name: "hat", sound: "hat", pattern: "x.x.x.x.x.x.x.x.", gain: 0.3, pan: 0.18, drive: 0, reverb: 0.05, delay: 0, duck: 0, comp: 0.15 } },
+  clap: { label: "Clap", dot: "#ff4fd8", kind: "drum", defaults: {
+    name: "clap", sound: "clap", pattern: "....x.......x...", gain: 0.45, pan: 0, drive: 0, reverb: 0.25, delay: 0, duck: 0, comp: 0.2 } },
+  bass: { label: "Bass", dot: "#7df9ff", kind: "synth", defaults: {
+    name: "bass", osc: "saw", notes: "0 0 3 0 5 0 3 0", chord: "", pattern: "x.xxx.x.x.xxx.x.",
+    gain: 0.55, cutoff: 520, res: 0.2, drive: 0.35, fenv: 1.2, len: "1/16",
+    attack: 0.004, decay: 0.12, sustain: 0.55, release: 0.08,
+    pan: 0, reverb: 0.04, delay: 0, duck: 0.45, comp: 0.3, lfo: 0, lfo_cut: 0 } },
+  lead: { label: "Lead", dot: "#b28dff", kind: "synth", defaults: {
+    name: "lead", osc: "saw", notes: "0 3 5 7 5 3 2 0", chord: "", pattern: "x...x...x...x...",
+    gain: 0.3, cutoff: 2200, res: 0.2, drive: 0.15, fenv: 1.2, len: "1/8",
+    attack: 0.005, decay: 0.18, sustain: 0.45, release: 0.18,
+    pan: -0.1, reverb: 0.25, delay: 0.25, duck: 0, comp: 0.25, lfo: 0, lfo_cut: 0 } },
+  pad: { label: "Pad", dot: "#5fd7ff", kind: "synth", defaults: {
+    name: "pad", osc: "supersaw", notes: "0", chord: "maj7", pattern: "x...............",
+    gain: 0.18, cutoff: 1400, res: 0.2, drive: 0.05, fenv: 0.5, len: "1/1",
+    attack: 0.4, decay: 0.8, sustain: 0.8, release: 1.2,
+    pan: 0.15, reverb: 0.45, delay: 0.1, duck: 0, comp: 0.15, lfo: 0, lfo_cut: 0 } },
+  arp: { label: "Arp", dot: "#ffd166", kind: "synth", defaults: {
+    name: "arp", osc: "square", notes: "0 3 5 7 10 7 5 3", chord: "", pattern: "x.x.x.x.x.x.x.x.",
+    gain: 0.16, cutoff: 1800, res: 0.3, drive: 0.1, fenv: 1.0, len: "1/16",
+    attack: 0.002, decay: 0.08, sustain: 0.15, release: 0.1,
+    pan: 0.25, reverb: 0.2, delay: 0.3, duck: 0, comp: 0.2, lfo: 0, lfo_cut: 0 } }
+};
+
+let graph = null;
+let nbOpen = false;
+let nbUid = 0, nbLid = 0;
+let nbPanX = 40, nbPanY = 84, nbZoom = 1;
+let nbDrag = null, nbWire = null, nbPan = null;
+let nbSyncTimer = 0;
+const nbNodeEls = new Map();
+
+function fmtNum(v){
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "0";
+  return String(Math.round(n * 1000) / 1000);
+}
+function nbEsc(s){ return String(s == null ? "" : s).replace(/[<>&"]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c])); }
+function padPattern(p){
+  let t = String(p || "").replace(/[^x.]/gi, "").replace(/X/g, "x");
+  t = (t + "................").slice(0, 16);
+  return t;
+}
+function nbSetStatus(text, kind){
+  const el = $("#nb-status");
+  if (!el) return;
+  el.textContent = text;
+  el.className = "hint grow" + (kind === "ok" ? " ok" : kind === "err" ? " err" : "");
+}
+function nbGetNode(id){ return graph ? graph.nodes.find(n => n.id === id) : null; }
+function nbMaster(){ return nbGetNode("master"); }
+function nbStage(){ return nbGetNode("stage"); }
+function nbSanitizeName(raw, fallback){
+  let s = String(raw || "").trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
+  if (!s || !/^[a-z_]/.test(s)) s = fallback || "track";
+  return s.slice(0, 24);
+}
+function nbFreshName(g, base, exceptId){
+  const clean = nbSanitizeName(base, "track");
+  let name = clean, i = 2;
+  while (g.nodes.some(n => n.id !== exceptId && n.type !== "master" && n.type !== "stage" && n.name === name)){
+    name = clean + i; i++;
+  }
+  return name;
+}
+function nbNextUid(g){
+  let max = 0;
+  (g.nodes || []).forEach(n => { const m = /^n(\d+)$/.exec(n.id || ""); if (m) max = Math.max(max, Number(m[1])); });
+  return max;
+}
+function nbNextLid(g){
+  let max = 0;
+  (g.links || []).forEach(l => { const m = /^e(\d+)$/.exec(l.id || ""); if (m) max = Math.max(max, Number(m[1])); });
+  return max;
+}
+
+/* ------------------------------------------------------- templates / storage */
+function nbTemplate(kind){
+  let lid = 0, uid = 0;
+  const g = {
+    nodes: [
+      { id: "master", type: "master", x: 20, y: 120, params: { ...NB_MASTER_DEFAULTS } },
+      { id: "stage", type: "stage", x: 330, y: 90, params: { ...NB_STAGE_DEFAULTS } }
+    ],
+    links: []
+  };
+  const link = (fromNode, fromPort, to, toPort, amount) => {
+    g.links.push({ id: "e" + (++lid), from: fromNode.id, fromPort, to, toPort, amount });
+  };
+  const add = (type, x, y, over) => {
+    const def = NB_TRACK_DEFS[type];
+    const p = { ...def.defaults, ...(over || {}) };
+    const name = nbFreshName(g, p.name || def.defaults.name, null);
+    const node = { id: "n" + (++uid), type, x, y, name, params: p };
+    g.nodes.push(node);
+    link(node, "out", "master", "mix");
+    return node;
+  };
+  const mod = (n, port, toPort, amount) => link(n, port, "stage", toPort, amount);
+  const m = g.nodes[0].params, st = g.nodes[1].params;
+  if (kind === "house"){
+    Object.assign(m, { bpm: 126, master: 0.8, scale: "minor", root: 55 });
+    Object.assign(st, { shader: "tunnel", palette: "ultraviolet", bloom: 0.72, trails: 0.42, particles: 0.45, layer: "rings", layer_mix: 0.2 });
+    const k = add("kick", 20, 520);
+    const cl = add("clap", 330, 520);
+    const h = add("hat", 640, 520, { gain: 0.26 });
+    const b = add("bass", 20, 860, { pattern: "x.xxx.x.x.xxx.x.", notes: "0 0 0 0 3 0 0 0", cutoff: 560, drive: 0.4 });
+    const l = add("lead", 330, 860);
+    mod(k, "hit", "flash", 0.55);
+    mod(b, "amp", "warp", 0.5);
+    mod(l, "amp", "hue", 0.35);
+  } else if (kind === "dnb"){
+    Object.assign(m, { bpm: 172, master: 0.8, swing: 0.54, scale: "minor", root: 46.25 });
+    Object.assign(st, { shader: "tunnel", palette: "rave", bloom: 0.68, trails: 0.35, particles: 0.5, layer: "voronoi", layer_mix: 0.16 });
+    const k = add("kick", 20, 520, { pattern: "x.....x...x....." });
+    const sn = add("snare", 330, 520);
+    const h = add("hat", 640, 520, { pattern: "x.x.x.x.x.x.x.x.", gain: 0.26 });
+    const b = add("bass", 20, 860, { cutoff: 420, notes: "0 0 3 0 5 0 3 2", drive: 0.4 });
+    const a = add("arp", 330, 860, { cutoff: 1600 });
+    mod(k, "hit", "flash", 0.5);
+    mod(b, "amp", "warp", 0.55);
+    mod(a, "amp", "glow", 0.35);
+  } else if (kind === "ambient"){
+    Object.assign(m, { bpm: 96, master: 0.72, swing: 0.5, scale: "dorian", root: 55 });
+    Object.assign(st, { shader: "plasma", palette: "ice", bloom: 0.62, trails: 0.62, particles: 0.25, layer: "rings", layer_mix: 0.12, glow: 0.5 });
+    const p = add("pad", 20, 520, { attack: 0.6, release: 1.6, reverb: 0.55 });
+    const a = add("arp", 330, 520, { pattern: "x...x...x...x...", gain: 0.14, delay: 0.35, cutoff: 1400 });
+    const b = add("bass", 640, 520, { osc: "sine", pattern: "x...............", notes: "0", gain: 0.45, cutoff: 300, duck: 0, drive: 0, fenv: 0.2 });
+    mod(p, "amp", "hue", 0.25);
+    mod(a, "amp", "glow", 0.45);
+  } else {
+    // starter: the smallest complete patch
+    const k = add("kick", 30, 420);
+    const b = add("bass", 330, 520);
+    mod(k, "hit", "flash", 0.5);
+    mod(b, "amp", "warp", 0.6);
+  }
+  return g;
+}
+
+function nbFixGraph(g){
+  if (!g || !Array.isArray(g.nodes) || !Array.isArray(g.links)) return false;
+  if (!g.nodes.some(n => n.id === "master" && n.type === "master")){
+    g.nodes.unshift({ id: "master", type: "master", x: 20, y: 120, params: { ...NB_MASTER_DEFAULTS } });
+  }
+  if (!g.nodes.some(n => n.id === "stage" && n.type === "stage")){
+    g.nodes.push({ id: "stage", type: "stage", x: 330, y: 90, params: { ...NB_STAGE_DEFAULTS } });
+  }
+  g.nodes.forEach(n => {
+    if (n.type === "master") n.params = { ...NB_MASTER_DEFAULTS, ...(n.params || {}) };
+    else if (n.type === "stage") n.params = { ...NB_STAGE_DEFAULTS, ...(n.params || {}) };
+    else if (NB_TRACK_DEFS[n.type]) n.params = { ...NB_TRACK_DEFS[n.type].defaults, ...(n.params || {}) };
+    if (n.type !== "master" && n.type !== "stage" && !n.name){
+      n.name = nbFreshName(g, n.params.name || n.type, n.id);
+    }
+  });
+  const ids = new Set(g.nodes.map(n => n.id));
+  g.links = g.links.filter(l => ids.has(l.from) && (l.to === "master" || l.to === "stage" ? ids.has(l.to) : false));
+  return true;
+}
+function nbLoadSaved(){
+  try {
+    const raw = localStorage.getItem(NB_STORE);
+    if (raw){
+      const g = JSON.parse(raw);
+      if (nbFixGraph(g)){ graph = g; nbUid = nbNextUid(g); nbLid = nbNextLid(g); return; }
+    }
+  } catch (e) {}
+  graph = nbTemplate("starter");
+  nbUid = nbNextUid(graph); nbLid = nbNextLid(graph);
+}
+function nbSave(){
+  try { localStorage.setItem(NB_STORE, JSON.stringify(graph)); } catch (e) {}
+}
+
+/* ----------------------------------------------------------- source generator */
+function nbTrackSource(n){
+  const def = NB_TRACK_DEFS[n.type], p = n.params;
+  const L = [`track ${n.name} {`];
+  if (def.kind === "drum"){
+    L.push(`  sound ${p.sound || def.defaults.sound}`);
+    L.push(`  seq "${padPattern(p.pattern)}"`);
+    L.push(`  step 1/16`);
+    L.push(`  gain ${fmtNum(p.gain)}`);
+    if (p.pan) L.push(`  pan ${fmtNum(p.pan)}`);
+    if (p.drive) L.push(`  drive ${fmtNum(p.drive)}`);
+    if (p.reverb) L.push(`  reverb ${fmtNum(p.reverb)}`);
+    if (p.delay) L.push(`  delay ${fmtNum(p.delay)}`);
+    if (p.duck) L.push(`  duck ${fmtNum(p.duck)}`);
+    if (p.comp) L.push(`  comp ${fmtNum(p.comp)}`);
+  } else {
+    L.push(`  osc ${p.osc || def.defaults.osc}`);
+    L.push(`  seq "${padPattern(p.pattern)}"`);
+    L.push(`  notes "${String(p.notes || "0").replace(/"/g, "")}"`);
+    L.push(`  step 1/16`);
+    if (p.chord) L.push(`  chord ${p.chord}`);
+    if (p.len) L.push(`  len ${p.len}`);
+    L.push(`  gain ${fmtNum(p.gain)}`);
+    L.push(`  cutoff ${fmtNum(p.cutoff)}`);
+    L.push(`  res ${fmtNum(p.res)}`);
+    L.push(`  fenv ${fmtNum(p.fenv)}`);
+    L.push(`  attack ${fmtNum(p.attack)}`);
+    L.push(`  decay ${fmtNum(p.decay)}`);
+    L.push(`  sustain ${fmtNum(p.sustain)}`);
+    L.push(`  release ${fmtNum(p.release)}`);
+    if (p.pan) L.push(`  pan ${fmtNum(p.pan)}`);
+    if (p.drive) L.push(`  drive ${fmtNum(p.drive)}`);
+    if (p.reverb) L.push(`  reverb ${fmtNum(p.reverb)}`);
+    if (p.delay) L.push(`  delay ${fmtNum(p.delay)}`);
+    if (p.duck) L.push(`  duck ${fmtNum(p.duck)}`);
+    if (p.comp) L.push(`  comp ${fmtNum(p.comp)}`);
+    if (p.lfo) L.push(`  lfo ${fmtNum(p.lfo)}`);
+    if (p.lfo_cut) L.push(`  lfo_cut ${fmtNum(p.lfo_cut)}`);
+  }
+  L.push("}");
+  return L;
+}
+function graphToSource(){
+  if (!graph) return "";
+  const m = nbMaster().params, st = nbStage().params;
+  const out = [];
+  out.push(`title "simple graph"`);
+  out.push(`bpm ${fmtNum(m.bpm)}`);
+  out.push(`seed 7`);
+  out.push(`swing ${fmtNum(m.swing)}`);
+  out.push(`master ${fmtNum(m.master)}`);
+  out.push(`glue ${fmtNum(m.glue)}`);
+  out.push(`scale ${m.scale}`);
+  out.push(`root ${fmtNum(m.root)}`);
+  out.push("");
+  const playing = new Set();
+  graph.nodes.filter(n => n.type !== "master" && n.type !== "stage").forEach(n => {
+    if (!graph.links.some(l => l.from === n.id && l.fromPort === "out" && l.to === "master")) return;
+    playing.add(n.id);
+    out.push(...nbTrackSource(n));
+    out.push("");
+  });
+  const S = ["stage {"];
+  S.push(`  shader ${st.shader}`);
+  S.push(`  palette ${st.palette}`);
+  NB_STAGE_PORTS.forEach(port => {
+    const link = graph.links.find(l => l.to === "stage" && l.toPort === port.key);
+    const src = link ? nbGetNode(link.from) : null;
+    const base = fmtNum(st[port.key] != null ? st[port.key] : port.base);
+    // A modulation cable only means something while its track feeds the mixer.
+    if (src && playing.has(src.id)){
+      const expr = `${src.name}.${link.fromPort} * ${fmtNum(link.amount != null ? link.amount : port.amt)}`;
+      S.push(port.key === "flash" ? `  flash <- ${expr}` : `  ${port.key} <- ${base} + ${expr}`);
+    } else {
+      S.push(`  ${port.key} ${base}`);
+    }
+  });
+  ["sat","bright","speed","grain","spin","size","trails","glitch","aberration","scan","particles","layer_mix","overlay"].forEach(k => {
+    S.push(`  ${k} ${fmtNum(st[k])}`);
+  });
+  if (st.layer && st.layer !== "none") S.push(`  layer ${st.layer}`);
+  S.push("}");
+  out.push(...S);
+  return out.join("\n") + "\n";
+}
+function nbConnectedTracks(){
+  if (!graph) return 0;
+  return graph.nodes.filter(n => n.type !== "master" && n.type !== "stage" &&
+    graph.links.some(l => l.from === n.id && l.fromPort === "out" && l.to === "master")).length;
+}
+async function nbApply(force){
+  if (!graph || !nbOpen) return;
+  code.value = graphToSource();
+  nbSave();
+  if (!force && !$("#nb-auto").checked){
+    nbSetStatus("graph updated — press RUN");
+    return;
+  }
+  nbSetStatus("applying…");
+  try {
+    const ok = await run();
+    if (ok) nbSetStatus(`compiled · ${nbConnectedTracks()} tracks · ${fmtNum(nbMaster().params.bpm)} bpm`, "ok");
+    else nbSetStatus(($("#status").textContent || "compile error").split("\n").slice(0, 2).join(" · ").slice(0, 160), "err");
+  } catch (e){
+    nbSetStatus(String(e.message || e), "err");
+  }
+}
+function nbChanged(){
+  nbSave();
+  nbSetStatus("edited…");
+  clearTimeout(nbSyncTimer);
+  nbSyncTimer = setTimeout(() => { nbApply(false); }, 420);
+}
+
+/* --------------------------------------------------------------- node drawing */
+function nbField(key, value){
+  const f = NB_FIELDS[key];
+  const v = Number(value);
+  const lo = f.min, hi = Math.max(f.max, v);
+  return `<div class="gfield"><label>${f.label}</label>
+    <input type="range" data-param="${key}" min="${lo}" max="${hi}" step="${f.step}" value="${v}">
+    <span class="gv">${fmtNum(v)}</span></div>`;
+}
+function nbSelect(key, value, options, label){
+  return `<div class="gfield"><label>${label || key}</label><select data-param="${key}">` +
+    options.map(o => `<option value="${nbEsc(o.v != null ? o.v : o)}"${String(o.v != null ? o.v : o) === String(value) ? " selected" : ""}>${nbEsc(o.t != null ? o.t : o)}</option>`).join("") +
+    `</select></div>`;
+}
+function nbPatternHTML(pattern){
+  const p = padPattern(pattern);
+  return `<div class="ggrid">` + [...p].map((c, i) =>
+    `<button class="gstep${c === "x" ? " on" : ""}" data-step="${i}" title="step ${i + 1}"></button>`).join("") + `</div>`;
+}
+function nbMasterHTML(n){
+  const p = n.params;
+  return `
+    <div class="gfield"><label>bpm</label><input type="range" data-param="bpm" min="70" max="190" step="1" value="${p.bpm}"><span class="gv">${fmtNum(p.bpm)}</span></div>
+    <div class="gfield"><label>master</label><input type="range" data-param="master" min="0" max="1.2" step="0.01" value="${p.master}"><span class="gv">${fmtNum(p.master)}</span></div>
+    ${nbSelect("scale", p.scale, NB_SCALES, "scale")}
+    <div class="gfield"><label>root Hz</label><input type="number" data-param="root" min="20" max="220" step="0.5" value="${p.root}"></div>
+    <details class="gdetails"><summary>more</summary>
+      ${nbField("swing", p.swing)}
+      ${nbField("glue", p.glue)}
+    </details>`;
+}
+function nbStageHTML(n){
+  const p = n.params;
+  const rows = NB_STAGE_PORTS.map(port => {
+    const link = graph.links.find(l => l.to === "stage" && l.toPort === port.key);
+    const src = link ? nbGetNode(link.from) : null;
+    if (src){
+      const amt = link.amount != null ? link.amount : port.amt;
+      const on = graph.links.some(l => l.from === src.id && l.fromPort === "out" && l.to === "master");
+      return `<div class="io-row in"${on ? "" : ' style="opacity:.45" title="track is disconnected from the mixer — reconnect its audio out to make this cable active"'}>
+        <span class="gport in" data-node="stage" data-port="${port.key}" data-dir="in"></span>
+        <span class="plabel" style="width:38px">${port.label}</span>
+        <span class="groute">${nbEsc(src.name)}.${link.fromPort}${on ? "" : " (off)"}</span>
+        <input type="range" data-link="${link.id}" min="0" max="1" step="0.05" value="${amt}">
+        <span class="gv">${fmtNum(amt)}</span>
+      </div>`;
+    }
+    return `<div class="io-row in">
+      <span class="gport in" data-node="stage" data-port="${port.key}" data-dir="in"></span>
+      <span class="plabel" style="width:38px">${port.label}</span>
+      <span class="groute">drop ${port.key === "flash" ? "hit" : "level"} cable</span>
+    </div>`;
+  }).join("");
+  const layerOpts = [{ v: "", t: "none" }].concat(SHADERS.map(s => ({ v: s, t: s })));
+  return rows + `
+    ${nbSelect("shader", p.shader, SHADERS, "shader")}
+    ${nbSelect("palette", p.palette, Object.keys(PALETTES), "palette")}
+    ${nbField("bloom", p.bloom)}
+    ${nbField("trails", p.trails)}
+    ${nbField("particles", p.particles)}
+    ${nbSelect("layer", p.layer, layerOpts, "layer")}
+    ${nbField("layer_mix", p.layer_mix)}
+    <details class="gdetails"><summary>look + post</summary>
+      ${nbField("hue", p.hue)}
+      ${nbField("zoom", p.zoom)}
+      ${nbField("warp", p.warp)}
+      ${nbField("glow", p.glow)}
+      ${nbField("glitch", p.glitch)}
+      ${nbField("aberration", p.aberration)}
+      ${nbField("scan", p.scan)}
+      ${nbField("grain", p.grain)}
+      ${nbField("sat", p.sat)}
+      ${nbField("speed", p.speed)}
+      ${nbField("bright", p.bright)}
+      ${nbField("spin", p.spin)}
+      ${nbField("size", p.size)}
+      ${nbField("overlay", p.overlay)}
+    </details>`;
+}
+function nbTrackHTML(n){
+  const def = NB_TRACK_DEFS[n.type], p = n.params;
+  const ports = `
+    <div class="io-row out"><span class="plabel">audio out → mixer</span><span class="gport out" data-node="${n.id}" data-port="out" data-dir="out"></span></div>
+    <div class="io-row out"><span class="plabel">level (amp)</span><span class="gport out amp" data-node="${n.id}" data-port="amp" data-dir="out"></span></div>
+    <div class="io-row out"><span class="plabel">hit</span><span class="gport out hit" data-node="${n.id}" data-port="hit" data-dir="out"></span></div>`;
+  if (def.kind === "drum"){
+    return ports + nbPatternHTML(p.pattern) + `
+      ${nbField("gain", p.gain)}
+      ${nbField("pan", p.pan)}
+      <details class="gdetails"><summary>shape + fx</summary>
+        ${nbField("drive", p.drive)}
+        ${nbField("comp", p.comp)}
+        ${nbField("reverb", p.reverb)}
+        ${nbField("delay", p.delay)}
+        ${nbField("duck", p.duck)}
+      </details>`;
+  }
+  const chordOpts = NB_CHORDS.map(c => ({ v: c, t: c || "no chord" }));
+  return ports + `
+    ${nbSelect("osc", p.osc, NB_OSCS, "osc")}
+    <div class="gfield"><label>notes</label><input type="text" data-param="notes" value="${nbEsc(p.notes)}" spellcheck="false"></div>
+    ${nbPatternHTML(p.pattern)}
+    ${nbSelect("len", p.len, NB_LENS, "length")}
+    ${nbSelect("chord", p.chord || "", chordOpts, "chord")}
+    ${nbField("gain", p.gain)}
+    ${nbField("cutoff", p.cutoff)}
+    <details class="gdetails"><summary>shape + fx</summary>
+      ${nbField("res", p.res)}
+      ${nbField("fenv", p.fenv)}
+      ${nbField("attack", p.attack)}
+      ${nbField("decay", p.decay)}
+      ${nbField("sustain", p.sustain)}
+      ${nbField("release", p.release)}
+      ${nbField("drive", p.drive)}
+      ${nbField("pan", p.pan)}
+      ${nbField("reverb", p.reverb)}
+      ${nbField("delay", p.delay)}
+      ${nbField("duck", p.duck)}
+      ${nbField("comp", p.comp)}
+      ${nbField("lfo", p.lfo)}
+      ${nbField("lfo_cut", p.lfo_cut)}
+    </details>`;
+}
+function renderGraph(){
+  if (!graph) return;
+  const host = $("#graph-nodes");
+  host.innerHTML = "";
+  nbNodeEls.clear();
+  graph.nodes.forEach(n => {
+    const el = document.createElement("div");
+    el.className = "gnode" + (n.type === "stage" ? " stage" : "");
+    el.dataset.id = n.id;
+    el.style.left = n.x + "px";
+    el.style.top = n.y + "px";
+    if (n.type === "master"){
+      el.innerHTML = `<div class="gnode-head"><span class="gdot" style="background:#7df9ff;color:#7df9ff"></span>
+        <span class="gnode-kind">master</span><span style="flex:1"></span></div>
+        <div class="gnode-body">
+          <div class="io-row in"><span class="gport in" data-node="master" data-port="mix" data-dir="in"></span>
+            <span class="plabel">mix in ← tracks</span></div>
+          ${nbMasterHTML(n)}
+        </div>`;
+    } else if (n.type === "stage"){
+      el.innerHTML = `<div class="gnode-head"><span class="gdot" style="background:#b28dff;color:#b28dff"></span>
+        <span class="gnode-kind">visual stage</span><span style="flex:1"></span></div>
+        <div class="gnode-body">${nbStageHTML(n)}</div>`;
+    } else {
+      const def = NB_TRACK_DEFS[n.type];
+      el.innerHTML = `<div class="gnode-head">
+          <span class="gdot" style="background:${def.dot};color:${def.dot}"></span>
+          <span class="gnode-kind">${def.label}</span>
+          <input class="gnode-name" data-name value="${nbEsc(n.name)}" spellcheck="false">
+          <button class="gnode-del" title="remove node">✕</button>
+        </div>
+        <div class="gnode-body">${nbTrackHTML(n)}</div>`;
+    }
+    host.appendChild(el);
+    nbNodeEls.set(n.id, el);
+  });
+  $("#graph-empty").hidden = graph.nodes.length > 2;
+  nbApplyView();
+  drawGraphLinks();
+}
+function nbApplyView(){
+  const world = $("#graph-world");
+  if (world) world.style.transform = `translate(${nbPanX}px, ${nbPanY}px) scale(${nbZoom})`;
+}
+function nbFitView(){
+  if (!graph || !graph.nodes.length) return;
+  const vp = $("#graph-viewport");
+  if (!vp) return;
+  const vr = vp.getBoundingClientRect();
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  graph.nodes.forEach(n => {
+    const el = nbNodeEls.get(n.id);
+    const w = el ? el.offsetWidth : 280, h = el ? el.offsetHeight : 200;
+    minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + w); maxY = Math.max(maxY, n.y + h);
+  });
+  const padX = 36, padTop = 100, padBot = 50;
+  const availW = Math.max(120, vr.width - padX * 2);
+  const availH = Math.max(120, vr.height - padTop - padBot);
+  const bw = Math.max(1, maxX - minX), bh = Math.max(1, maxY - minY);
+  nbZoom = Math.max(0.24, Math.min(1.05, Math.min(availW / bw, availH / bh)));
+  nbPanX = padX + (availW - bw * nbZoom) / 2 - minX * nbZoom;
+  nbPanY = padTop + (availH - bh * nbZoom) / 2 - minY * nbZoom;
+  nbApplyView();
+  drawGraphLinks();
+}
+function nbWorldPoint(e){
+  const r = $("#graph-viewport").getBoundingClientRect();
+  return { x: (e.clientX - r.left - nbPanX) / nbZoom, y: (e.clientY - r.top - nbPanY) / nbZoom };
+}
+function nbPortPos(nodeId, port, dir){
+  const el = nbNodeEls.get(nodeId);
+  const node = nbGetNode(nodeId);
+  if (!el || !node) return null;
+  const portEl = el.querySelector(`.gport.${dir}[data-port="${port}"]`);
+  if (!portEl) return null;
+  const nr = el.getBoundingClientRect(), pr = portEl.getBoundingClientRect();
+  return {
+    x: node.x + (pr.left + pr.width / 2 - nr.left) / nbZoom,
+    y: node.y + (pr.top + pr.height / 2 - nr.top) / nbZoom
+  };
+}
+function nbWirePath(a, b){
+  const dx = Math.max(48, Math.abs(b.x - a.x) * 0.55);
+  return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+}
+function drawGraphLinks(){
+  const svg = $("#graph-links");
+  if (!svg || !graph) return;
+  const NS = "http://www.w3.org/2000/svg";
+  svg.innerHTML = "";
+  graph.links.forEach(l => {
+    const a = nbPortPos(l.from, l.fromPort, "out");
+    const b = nbPortPos(l.to, l.toPort, "in");
+    if (!a || !b) return;
+    const p = document.createElementNS(NS, "path");
+    p.setAttribute("d", nbWirePath(a, b));
+    const cls = l.fromPort === "out" ? "gwire-audio" : l.fromPort === "amp" ? "gwire-amp" : "gwire-hit";
+    p.setAttribute("class", "gwire " + cls);
+    const fn = nbGetNode(l.from), tn = nbGetNode(l.to);
+    const title = document.createElementNS(NS, "title");
+    title.textContent = `${fn ? fn.name : "?"}.${l.fromPort} → ${l.to === "master" ? "master.mix" : "stage." + l.toPort} · click to remove`;
+    p.appendChild(title);
+    p.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      graph.links = graph.links.filter(x => x.id !== l.id);
+      renderGraph();
+      nbChanged();
+    });
+    svg.appendChild(p);
+  });
+  if (nbWire){
+    const a = nbPortPos(nbWire.from.node, nbWire.from.port, nbWire.from.dir) || { x: nbWire.x, y: nbWire.y };
+    const p = document.createElementNS(NS, "path");
+    p.setAttribute("d", nbWirePath(a, { x: nbWire.x, y: nbWire.y }));
+    p.setAttribute("class", "glink-tmp");
+    svg.appendChild(p);
+  }
+}
+function nbLink(fromNodeId, fromPort, fromDir, toNodeId, toPort, toDir){
+  if (fromDir === toDir){
+    toast("connect an output dot to an input dot");
+    return false;
+  }
+  let out = { node: fromNodeId, port: fromPort }, inp = { node: toNodeId, port: toPort };
+  if (fromDir === "in"){ out = { node: toNodeId, port: toPort }; inp = { node: fromNodeId, port: fromPort }; }
+  const fn = nbGetNode(out.node), tn = nbGetNode(inp.node);
+  if (!fn || !tn || fn.id === tn.id) return false;
+  if (out.port === "out"){
+    if (tn.type !== "master" || inp.port !== "mix"){
+      toast("audio out connects to the master's mix in");
+      return false;
+    }
+    graph.links = graph.links.filter(l => !(l.from === fn.id && l.fromPort === "out"));
+    graph.links.push({ id: "e" + (++nbLid), from: fn.id, fromPort: "out", to: "master", toPort: "mix", amount: 0.5 });
+    return true;
+  }
+  if (out.port === "amp" || out.port === "hit"){
+    if (fn.type === "master" || fn.type === "stage"){
+      toast("only track nodes have amp and hit outputs");
+      return false;
+    }
+    const port = NB_STAGE_PORTS.find(p => p.key === inp.port);
+    if (tn.type !== "stage" || !port){
+      toast("connect amp or hit to a visual stage input");
+      return false;
+    }
+    graph.links = graph.links.filter(l => !(l.to === "stage" && l.toPort === inp.port));
+    graph.links.push({ id: "e" + (++nbLid), from: fn.id, fromPort: out.port, to: "stage", toPort: inp.port, amount: port.amt });
+    return true;
+  }
+  return false;
+}
+function nbAddNode(type){
+  if (!graph || !NB_TRACK_DEFS[type]) return;
+  const vr = $("#graph-viewport").getBoundingClientRect();
+  const cx = (vr.width / 2 - nbPanX) / nbZoom - 136;
+  const cy = (vr.height / 2 - nbPanY) / nbZoom - 90;
+  const spread = graph.nodes.filter(n => n.type !== "master" && n.type !== "stage").length % 5;
+  const def = NB_TRACK_DEFS[type];
+  const p = { ...def.defaults };
+  const node = { id: "n" + (++nbUid), type, x: Math.round(cx + spread * 28), y: Math.round(cy + spread * 22),
+    name: nbFreshName(graph, p.name || def.defaults.name, null), params: p };
+  graph.nodes.push(node);
+  graph.links.push({ id: "e" + (++nbLid), from: node.id, fromPort: "out", to: "master", toPort: "mix", amount: 0.5 });
+  renderGraph();
+  nbChanged();
+  toast("added " + def.label.toLowerCase() + " → mixer");
+}
+function nbRemoveNode(id){
+  if (id === "master" || id === "stage") return;
+  const n = nbGetNode(id);
+  graph.nodes = graph.nodes.filter(x => x.id !== id);
+  graph.links = graph.links.filter(l => l.from !== id && l.to !== id);
+  renderGraph();
+  nbChanged();
+  if (n) toast("removed " + n.name);
+}
+
+/* --------------------------------------------------------------- interactions */
+function nbWireTarget(e){
+  const el = document.elementFromPoint(e.clientX, e.clientY);
+  if (!el) return null;
+  const port = el.closest ? el.closest(".gport") : null;
+  if (!port) return null;
+  return { node: port.dataset.node, port: port.dataset.port, dir: port.dataset.dir };
+}
+function nbClearWire(){
+  nbWire = null;
+  document.querySelectorAll(".gport.target").forEach(el => el.classList.remove("target"));
+  drawGraphLinks();
+}
+function nbOnPointerDown(e){
+  const t = e.target;
+  if (!(t instanceof Element)) return;
+  if (t.closest(".gnode-name, .gnode-del, input, select, button")){
+    if (t.closest(".gnode-del")) return; // click handler below
+    if (t.closest(".gport")) {} else if (!t.closest(".gnode-head")) return;
+  }
+  const port = t.closest(".gport");
+  if (port){
+    e.preventDefault();
+    const wp = nbWorldPoint(e);
+    nbWire = { from: { node: port.dataset.node, port: port.dataset.port, dir: port.dataset.dir }, x: wp.x, y: wp.y };
+    port.classList.add("target");
+    drawGraphLinks();
+    return;
+  }
+  if (t.closest(".gnode-head")){
+    const head = t.closest(".gnode-head");
+    if (t.closest("input,button,select")) return;
+    const nodeEl = head.closest(".gnode");
+    const node = nbGetNode(nodeEl.dataset.id);
+    if (!node) return;
+    e.preventDefault();
+    const wp = nbWorldPoint(e);
+    nbDrag = { id: node.id, offX: wp.x - node.x, offY: wp.y - node.y };
+    nodeEl.classList.add("dragging");
+    return;
+  }
+  if (!t.closest(".gnode") && !t.closest("path")){
+    if (!$("#graph-viewport").contains(t)) return;
+    const r = $("#graph-viewport").getBoundingClientRect();
+    nbPan = { sx: e.clientX, sy: e.clientY, px: nbPanX, py: nbPanY };
+    $("#graph-viewport").classList.add("panning");
+  }
+}
+function nbOnPointerMove(e){
+  if (nbDrag){
+    const node = nbGetNode(nbDrag.id);
+    if (!node) return;
+    const wp = nbWorldPoint(e);
+    node.x = Math.round(wp.x - nbDrag.offX);
+    node.y = Math.round(wp.y - nbDrag.offY);
+    const el = nbNodeEls.get(node.id);
+    if (el){ el.style.left = node.x + "px"; el.style.top = node.y + "px"; }
+    drawGraphLinks();
+    return;
+  }
+  if (nbWire){
+    const wp = nbWorldPoint(e);
+    nbWire.x = wp.x; nbWire.y = wp.y;
+    const target = nbWireTarget(e);
+    document.querySelectorAll(".gport.target").forEach(el => el.classList.remove("target"));
+    if (nbWire.from.dir === "out" && nbWire.from.port === "out" && nbWire.from.node === nbWire.from.node){}
+    const fromPortEl = document.querySelector(`.gport.${nbWire.from.dir}[data-node="${nbWire.from.node}"][data-port="${nbWire.from.port}"]`);
+    if (fromPortEl) fromPortEl.classList.add("target");
+    if (target && target.dir !== nbWire.from.dir){
+      const tp = document.querySelector(`.gport.${target.dir}[data-node="${target.node}"][data-port="${target.port}"]`);
+      if (tp) tp.classList.add("target");
+    }
+    drawGraphLinks();
+    return;
+  }
+  if (nbPan){
+    nbPanX = nbPan.px + (e.clientX - nbPan.sx);
+    nbPanY = nbPan.py + (e.clientY - nbPan.sy);
+    nbApplyView();
+    drawGraphLinks();
+  }
+}
+function nbOnPointerUp(e){
+  if (nbDrag){
+    const el = nbNodeEls.get(nbDrag.id);
+    if (el) el.classList.remove("dragging");
+    nbDrag = null;
+    nbSave();
+    return;
+  }
+  if (nbWire){
+    const target = nbWireTarget(e);
+    const from = nbWire.from;
+    const was = nbWire;
+    if (target && !(target.node === from.node && target.dir === from.dir)){
+      // clicking the same output dot cancels; dropping on empty cancels
+      if (target.dir !== from.dir){
+        if (nbLink(from.node, from.port, from.dir, target.node, target.port, target.dir)){
+          nbClearWire();
+          renderGraph();
+          nbChanged();
+          return;
+        }
+      }
+    }
+    nbClearWire();
+    return;
+  }
+  if (nbPan){
+    nbPan = null;
+    $("#graph-viewport").classList.remove("panning");
+  }
+}
+
+function initSimpleModeUI(){
+  const board = $("#nodeboard");
+  if (!board) return;
+  $("#btn-simple").onclick = openSimpleMode;
+  $("#nb-code").onclick = closeSimpleMode;
+  $("#nb-run").onclick = () => nbApply(true);
+  $("#nb-auto").onchange = () => { if ($("#nb-auto").checked && nbOpen) nbApply(true); };
+  $("#nb-clear").onclick = () => {
+    if (!graph) return;
+    graph.nodes = graph.nodes.filter(n => n.type === "master" || n.type === "stage");
+    graph.links = [];
+    renderGraph();
+    nbFitView();
+    nbChanged();
+  };
+  $("#nb-template").onchange = (e) => {
+    const kind = e.target.value || "starter";
+    graph = nbTemplate(kind);
+    nbUid = nbNextUid(graph); nbLid = nbNextLid(graph);
+    renderGraph();
+    nbFitView();
+    nbApply(true);
+  };
+  $(".nb-palette").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-add]");
+    if (!b) return;
+    nbAddNode(b.dataset.add);
+  });
+  const nodesHost = $("#graph-nodes");
+  nodesHost.addEventListener("click", (e) => {
+    const t = e.target;
+    if (!(t instanceof Element)) return;
+    const del = t.closest(".gnode-del");
+    if (del){
+      const id = del.closest(".gnode").dataset.id;
+      nbRemoveNode(id);
+      return;
+    }
+    const step = t.closest(".gstep");
+    if (step){
+      const nodeEl = step.closest(".gnode");
+      const n = nbGetNode(nodeEl.dataset.id);
+      if (!n) return;
+      const idx = Number(step.dataset.step);
+      let p = padPattern(n.params.pattern);
+      p = p.slice(0, idx) + (p[idx] === "x" ? "." : "x") + p.slice(idx + 1);
+      n.params.pattern = p;
+      step.classList.toggle("on", p[idx] === "x");
+      nbChanged();
+    }
+  });
+  const onField = (e) => {
+    const t = e.target;
+    if (!(t instanceof Element)) return;
+    const nodeEl = t.closest(".gnode");
+    if (!nodeEl) return;
+    const n = nbGetNode(nodeEl.dataset.id);
+    if (!n) return;
+    if (t.matches("[data-param]")){
+      const key = t.dataset.param;
+      let value;
+      if (t.type === "range" || t.type === "number") value = Number(t.value);
+      else value = t.value;
+      if (typeof value === "number" && !Number.isFinite(value)) return;
+      n.params[key] = value;
+      if (t.type === "range"){
+        const gv = t.parentElement.querySelector(".gv");
+        if (gv) gv.textContent = fmtNum(value);
+      }
+      nbChanged();
+    } else if (t.matches("[data-link]")){
+      const link = graph.links.find(l => l.id === t.dataset.link);
+      if (!link) return;
+      link.amount = Number(t.value);
+      const gv = t.parentElement.querySelector(".gv");
+      if (gv) gv.textContent = fmtNum(link.amount);
+      nbChanged();
+    }
+  };
+  nodesHost.addEventListener("input", onField);
+  nodesHost.addEventListener("change", (e) => {
+    const t = e.target;
+    if (!(t instanceof Element)) return;
+    if (t.matches(".gnode-name")){
+      const nodeEl = t.closest(".gnode");
+      const n = nbGetNode(nodeEl.dataset.id);
+      if (!n) return;
+      const next = nbFreshName(graph, t.value, n.id);
+      if (next !== t.value) t.value = next;
+      if (n.name !== next){
+        n.name = next;
+        renderGraph();
+        nbChanged();
+      }
+      return;
+    }
+    onField(e);
+  });
+  const vp = $("#graph-viewport");
+  vp.addEventListener("pointerdown", nbOnPointerDown);
+  window.addEventListener("pointermove", nbOnPointerMove);
+  window.addEventListener("pointerup", nbOnPointerUp);
+  vp.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = vp.getBoundingClientRect();
+    const before = nbWorldPoint(e);
+    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+    nbZoom = Math.max(0.25, Math.min(1.8, nbZoom * factor));
+    nbPanX = e.clientX - r.left - before.x * nbZoom;
+    nbPanY = e.clientY - r.top - before.y * nbZoom;
+    nbApplyView();
+    drawGraphLinks();
+  }, { passive: false });
+}
+function openSimpleMode(){
+  if (!graph) nbLoadSaved();
+  nbOpen = true;
+  $("#nodeboard").hidden = false;
+  $("#panel").classList.add("hidden");
+  renderGraph();
+  nbFitView();
+  nbSetStatus("drag nodes · connect cables · " + (graph.nodes.length - 2) + " track(s)");
+}
+function closeSimpleMode(){
+  nbOpen = false;
+  $("#nodeboard").hidden = true;
+  $("#panel").classList.remove("hidden");
+}
+initSimpleModeUI();
 
 /* ------------------------------------------------------------------- boot */
 (async function boot(){

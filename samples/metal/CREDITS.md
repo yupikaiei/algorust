@@ -103,26 +103,29 @@ though CC0 does not require it.
 - Nothing in this folder is a synthesizer waveform; all pitched tracks read
   recorded samples and transpose them with the engine's sample pitch.
 
-## Use in `examples/metal_pendulum.pls` (real metal / dubstep mix, 174 bpm)
+## Use in `examples/metal_pendulum.pls` (real metal / dubstep mix, 174 bpm, E minor)
 
 This patch contains **no synthesizers** — every track is a recorded sample,
 including drums and bass:
 
+- Key/register: the song is in **E minor** on the 4-bar progression
+  **Em–G–D–A** (scale degrees 0, 2, -1, 3). The guitar and bass samples are
+  used at their **native E pitch** (no `pitch` shift), so the roots stay in
+  their recorded octaves: guitar roots E2–A2, bass roots E1–A1 (octave accents
+  up to A2), and the power-chord fifth is the normal +7 semitones above the
+  root.
 - Drums: the Big Rusty Drums kit samples above (`kick_*`, `snare_*`, `hihat_*`,
   `openhat_*`, `crash_*`, `tom_*`) plus `samples/iron/amen_174.wav` (a CC0
-  recorded break from the project's Sample Pi set). Real drum patterns are
-  sequenced at 174 bpm (DnB two-step and half-time dubstep grooves, real snare
-  roll, real toms, real crash).
-- Bass: the FreePats Picked Bass YR E1 recording above. For this mix it is
-  re-rendered as `bass_low.wav` (2 s, 48 kHz mono, low-shelf +5 dB at 90 Hz,
-  gentle cut at 250 Hz/900 Hz, presence +1 dB at 3.5 kHz, limiter) and repeated
-  by the sampler at `pitch 2` (E1 → F#1) with `notes` for the F#m–D–A–E bass
-  lines. The "dubstep wobble" is that same real bass recording through the
-  engine's resonant low-pass filter with `lfo_shape tri` and `lfo_cut` — not an
-  oscillator.
-- Guitars: the FreePats distorted guitar samples above, tuned +2 to F#
-  (`gtr_rhythm_1..3` double-tracked at `chord pow`, `gtr_lead_1..2` for the
-  recorded hook and solo).
+  recorded break from the project's Sample Pi set), sequenced as 174 bpm DnB
+  and half-time dubstep grooves with real rolls, toms and crash.
+- Bass: the FreePats Picked Bass YR E1 recording, re-rendered as `bass_low.wav`
+  (2 s, 48 kHz mono, low-shelf +5 dB at 90 Hz, gentle cuts at 250/900 Hz,
+  presence +1 dB at 3.5 kHz, limiter). The "dubstep wobble" is that real bass
+  recording through the engine's resonant low-pass filter with `lfo_shape tri`
+  and `lfo_cut` — not an oscillator.
+- Guitars: FreePats distorted guitar samples at native pitch (`gtr_rhythm_1..3`
+  double-tracked at `chord pow`, `gtr_lead_1..2` for the hook and solo). The
+  hook and solo are written in E minor chord tones over Em–G–D–A.
 - Vocals: the Karoryfer 272 Merry Orks phrases and growls plus HaelDB male
-  screams above, time-stretched from their native 128 bpm to 174 bpm by the
-  engine's `tempo 128` WSOLA path (pitch preserved) and placed on bar lines.
+  screams above, played at native speed (no time-stretch) and placed on bar
+  lines with 104-step patterns.

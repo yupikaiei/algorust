@@ -103,16 +103,26 @@ though CC0 does not require it.
 - Nothing in this folder is a synthesizer waveform; all pitched tracks read
   recorded samples and transpose them with the engine's sample pitch.
 
-## Use in `examples/metal_pendulum.pls` (174 bpm Pendulum-style mix)
+## Use in `examples/metal_pendulum.pls` (real metal / dubstep mix, 174 bpm)
 
-The same CC0 recordings are reused with two changes for the 174 bpm hybrid:
+This patch contains **no synthesizers** — every track is a recorded sample,
+including drums and bass:
 
-- Guitar/bass samples are tuned to F# with the engine's `pitch 2` (E2 → F#2 and
-  E1 → F#1); the `chord pow` setting stacks the recorded guitar note into power
-  chords. The real guitar lead uses `gtr_lead_1..2` at F#4.
-- Vocal phrases are time-stretched from their native 128 bpm to the patch's
-  174 bpm by the engine's `tempo 128` WSOLA path (pitch preserved) so they land
-  on the bar grid; the `yell` and `growl` banks are used as one-shots.
-- The drum kit in this mix is the engine's hybrid electronic kit plus the
-  `samples/iron/amen_174.wav` break (from the project's CC0 Sample Pi set);
-  the real metal guitars, bass and vocals are the metal layer.
+- Drums: the Big Rusty Drums kit samples above (`kick_*`, `snare_*`, `hihat_*`,
+  `openhat_*`, `crash_*`, `tom_*`) plus `samples/iron/amen_174.wav` (a CC0
+  recorded break from the project's Sample Pi set). Real drum patterns are
+  sequenced at 174 bpm (DnB two-step and half-time dubstep grooves, real snare
+  roll, real toms, real crash).
+- Bass: the FreePats Picked Bass YR E1 recording above. For this mix it is
+  re-rendered as `bass_low.wav` (2 s, 48 kHz mono, low-shelf +5 dB at 90 Hz,
+  gentle cut at 250 Hz/900 Hz, presence +1 dB at 3.5 kHz, limiter) and repeated
+  by the sampler at `pitch 2` (E1 → F#1) with `notes` for the F#m–D–A–E bass
+  lines. The "dubstep wobble" is that same real bass recording through the
+  engine's resonant low-pass filter with `lfo_shape tri` and `lfo_cut` — not an
+  oscillator.
+- Guitars: the FreePats distorted guitar samples above, tuned +2 to F#
+  (`gtr_rhythm_1..3` double-tracked at `chord pow`, `gtr_lead_1..2` for the
+  recorded hook and solo).
+- Vocals: the Karoryfer 272 Merry Orks phrases and growls plus HaelDB male
+  screams above, time-stretched from their native 128 bpm to 174 bpm by the
+  engine's `tempo 128` WSOLA path (pitch preserved) and placed on bar lines.

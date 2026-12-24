@@ -1090,7 +1090,7 @@ fn cmd_demo(ctx: &Ctx) -> i32 {
         "synthetic_hell" | "synthetic" | "hell" => SYNTHETIC_HELL,
         "list" => {
             println!(
-                "demo patches:\n  acid         rolling 303 acid techno\n  breaks       chopped breakbeat\n  hypnotic     minimal, dubby, slow-burn\n  rave         hard 4/4 rave with supersaw stabs\n  firestarter  a full Prodigy-style song with a written arrangement\n  breathe      the slower, heavier one: sub-bass riff, filtered intro\n  iron         Prodigy x Pendulum: 174 bpm dnb, punk riff, hoover rave section\n  metal        Synthetic Hell — Pendulum Mix: metal x dubstep at 174 bpm, real guitars/bass/vocals over DnB, supersaw and wobble bass\n  synthetic_hell  the all-sample metal take at 128 bpm (real drums, guitar, bass, vocals)"
+                "demo patches:\n  acid         rolling 303 acid techno\n  breaks       chopped breakbeat\n  hypnotic     minimal, dubby, slow-burn\n  rave         hard 4/4 rave with supersaw stabs\n  firestarter  a full Prodigy-style song with a written arrangement\n  breathe      the slower, heavier one: sub-bass riff, filtered intro\n  iron         Prodigy x Pendulum: 174 bpm dnb, punk riff, hoover rave section\n  metal        Synthetic Hell — Real Metal / Dubstep Mix: 174 bpm, no synths — real drums, bass, guitars and death-metal vocals\n  synthetic_hell  the earlier all-sample metal take at 128 bpm"
             );
             return 0;
         }

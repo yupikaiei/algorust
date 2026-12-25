@@ -25,6 +25,7 @@ const IRON_PENDULUM: &str = include_str!("../examples/iron_pendulum.pls");
 const SYNTHETIC_HELL: &str = include_str!("../examples/synthetic_hell.pls");
 const METAL_PENDULUM: &str = include_str!("../examples/metal_pendulum.pls");
 const HYBRID_STATIC: &str = include_str!("../examples/hybrid_static.pls");
+const ICH_WILL: &str = include_str!("../examples/ich_will.pls");
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -1090,15 +1091,16 @@ fn cmd_demo(ctx: &Ctx) -> i32 {
         "metal" | "metal_pendulum" | "pendulum_metal" | "mix" => METAL_PENDULUM,
         "synthetic_hell" | "synthetic" | "hell" => SYNTHETIC_HELL,
         "linkin" | "linkin_park" | "hybrid" | "hybrid_static" | "nu" | "numetal" | "nu_metal" => HYBRID_STATIC,
+        "ichwill" | "ich_will" | "ich-will" | "rammstein" => ICH_WILL,
         "list" => {
             println!(
-                "demo patches:\n  acid         rolling 303 acid techno\n  breaks       chopped breakbeat\n  hypnotic     minimal, dubby, slow-burn\n  rave         hard 4/4 rave with supersaw stabs\n  firestarter  a full Prodigy-style song with a written arrangement\n  breathe      the slower, heavier one: sub-bass riff, filtered intro\n  iron         Prodigy x Pendulum: 174 bpm dnb, punk riff, hoover rave section\n  metal        Synthetic Hell — Real Metal / Dubstep Mix: 174 bpm, no synths — real drums, bass, guitars and death-metal vocals\n  synthetic_hell  the earlier all-sample metal take at 128 bpm\n  linkin       Hybrid Static — nu-metal / rap-rock in the spirit of Linkin Park: 96 bpm, D minor, real rap verses, screams, clean/distorted guitars and scratches"
+                "demo patches:\n  acid         rolling 303 acid techno\n  breaks       chopped breakbeat\n  hypnotic     minimal, dubby, slow-burn\n  rave         hard 4/4 rave with supersaw stabs\n  firestarter  a full Prodigy-style song with a written arrangement\n  breathe      the slower, heavier one: sub-bass riff, filtered intro\n  iron         Prodigy x Pendulum: 174 bpm dnb, punk riff, hoover rave section\n  metal        Synthetic Hell — Real Metal / Dubstep Mix: 174 bpm, no synths — real drums, bass, guitars and death-metal vocals\n  synthetic_hell  the earlier all-sample metal take at 128 bpm\n  linkin       Hybrid Static — nu-metal / rap-rock in the spirit of Linkin Park: 96 bpm, D minor, real rap verses, screams, clean/distorted guitars and scratches\n  ichwill      Ich Will (Instrumental) — Rammstein-style industrial metal instrumental: 128 bpm, D minor, stomping EBM pulse, drop-D chug and octave lead, no vocals"
             );
             return 0;
         }
         other => {
             eprintln!(
-                "unknown demo `{other}` — try acid, breaks, hypnotic, rave, firestarter, breathe, iron, metal, linkin"
+                "unknown demo `{other}` — try acid, breaks, hypnotic, rave, firestarter, breathe, iron, metal, linkin, ichwill"
             );
             return 2;
         }
